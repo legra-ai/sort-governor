@@ -30,6 +30,7 @@ jobs:
       - uses: legra-ai/github-actions/.github/actions/prepare-cargo-release@0054afde4fb39ced6436eeaed9ed0898514bad61
         id: release
         with:
+          release-bump: patch
           breaking-change-bump: minor
           token: ${{ github.token }}
           plan-only: 'true'
@@ -90,6 +91,7 @@ jobs:
       - uses: legra-ai/github-actions/.github/actions/prepare-cargo-release@0054afde4fb39ced6436eeaed9ed0898514bad61
         id: release
         with:
+          release-bump: patch
           token: ${{ github.event_name == 'pull_request' && github.token || steps.writer.outputs.token }}
           breaking-change-bump: minor
 
