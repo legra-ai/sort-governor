@@ -150,7 +150,7 @@ jobs:
           target_commitish: ${{ needs.prepare.outputs.revision }}
           body_path: CHANGELOG_RELEASE.md
           draft: true
-      - uses: legra-ai/github-actions/.github/actions/publish-tested-crate@91fc3853201a979ca3679f1a6772009f75aff3ae
+      - uses: legra-ai/github-actions/.github/actions/publish-tested-crate@bc42fff95b0fdb45d3c895e4491f8a3beb30c3a2
         with:
           crate: sort-governor
           version: ${{ needs.prepare.outputs.version }}
