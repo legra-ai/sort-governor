@@ -62,7 +62,8 @@ impl AsyncCleanupGuard {
     }
 
     /// Remove the directory now, in-band. Idempotent: the guard disarms
-    /// itself so a later drop does nothing.
+    /// itself so a later drop does nothing. A cancelled call may have already
+    /// removed the directory before returning control to the owner.
     pub(crate) async fn cleanup(&mut self) -> Result<(), SorterError> {
         self.scope.idle().await;
         let Some(dir) = &self.dir else {
@@ -78,7 +79,7 @@ impl AsyncCleanupGuard {
         let reservation = self.reservation.clone();
         perform_reserved(fds, Arc::clone(&self.scope), async move {
             let _reservation = reservation;
-            async_fs_io::remove_dir_all(directory).await?;
+            async_fs_io::remove_dir_all_if_exists(directory).await?;
             Ok(())
         })
         .await?;
@@ -113,7 +114,7 @@ impl Drop for AsyncCleanupGuard {
             let operation_reservation = reservation.clone();
             let result = perform_reserved(fds, scope, async move {
                 let _reservation = operation_reservation;
-                async_fs_io::remove_dir_all(directory).await?;
+                async_fs_io::remove_dir_all_if_exists(directory).await?;
                 Ok(())
             })
             .await;
