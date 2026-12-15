@@ -4,6 +4,14 @@ import unittest
 
 
 class DependabotPolicyTests(unittest.TestCase):
+    def test_shared_actions_are_grouped_at_one_revision(self):
+        root = Path(__file__).resolve().parents[1]
+        config = (root / ".github/dependabot.yml").read_text()
+        actions = config.split("  - package-ecosystem: github-actions\n", 1)[1]
+        self.assertIn("    groups:\n      shared-release-actions:\n"
+                      "        applies-to: version-updates\n"
+                      "        patterns: ['legra-ai/github-actions*']\n", actions)
+
     def test_dedicated_merge_identity(self):
         root = Path(__file__).resolve().parents[1]
         path = root / ".github/workflows/dependabot-merge.yml"
