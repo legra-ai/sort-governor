@@ -47,7 +47,7 @@ name = "work_bounds"
 required-features = ["work-stats"]
 
 [build-dependencies]
-rhusky = "2.0.3"
+rhusky = "2.0.20"
 
 [lints.rust]
 missing_docs = "deny"
