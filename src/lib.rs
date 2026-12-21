@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
 
+mod columns;
 mod config;
 mod engine;
 mod error;
@@ -8,6 +9,17 @@ mod service;
 mod snapshot;
 mod spec;
 
+pub use columns::{
+    ColumnCursor,
+    ColumnDifference,
+    ColumnRow,
+    ColumnRun,
+    ColumnScratch,
+    ColumnSegment,
+    ColumnSession,
+    ColumnStorage,
+    ColumnWriter,
+};
 pub use config::SorterConfig;
 #[cfg(any(test, feature = "work-stats"))]
 #[doc(hidden)]

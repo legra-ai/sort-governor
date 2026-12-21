@@ -180,6 +180,52 @@ The standalone `SortSession::with_temp_dir` and
 `ReplayWriter::with_temp_dir(root, byte_cap)` use this same engine with local
 budgets. Aggregate process governance requires sharing one `SorterHandle`.
 
+### Fixed-width rows
+
+Rows that are a fixed number of integers have a sorter of their own. A
+`ColumnSession` sorts full buffers on several tasks while more rows arrive, and
+merges the results on several tasks too. Its result is a `ColumnRun`, which can
+be read many times and from any row.
+
+```rust
+use sort_governor::{ColumnSession, SortPlan, SorterError};
+
+# async fn example() -> Result<(), SorterError> {
+let mut session = ColumnSession::<[u64; 3], 3>::with_temp_dir(
+    SortPlan::InMemory,
+    &std::env::temp_dir(),
+    64 << 20,
+)
+.distinct()
+.with_workers(4);
+session.extend(&[[2, 1, 1], [1, 9, 4], [2, 1, 1]]).await?;
+let run = session.finish().await?;
+assert_eq!(run.rows(), 2);
+
+let mut cursor = run.range([2, 0, 0]..);
+assert_eq!(cursor.next().await?, Some(&[[2, 1, 1]][..]));
+# Ok(())
+# }
+```
+
+A run holds blocks of 4096 rows, column by column. Each group of 128 numbers
+takes the shortest of three encodings and can be unpacked alone, so a seek reads
+one block and unpacks one group. For a sorted series of lookups, call `seek` on
+one cursor: it moves forward only, and passes over the blocks in between. `split`
+divides a range of rows between tasks, and `estimate` tells how many rows a range
+has at most without reading any. A run takes a few dozen bytes of memory for each
+block, wherever its rows are.
+
+`push_run` merges existing runs without sorting them again, and `without` leaves
+out the rows of a run. Together they compute only what is new in a round of a
+fixpoint. Tasks that find rows independently each fill a `fork` of the session,
+which then `join`s it. Implement `ColumnRow` to give a type its own columns.
+
+Under a governor, `SortLease::into_column_session` uses the scratch directory and
+budgets of the lease. A program that has its own files and accounting can
+implement `ColumnStorage` instead: it then decides for each segment of a run
+whether that stays in memory, and gets its own errors back.
+
 ## Guarantees
 
 - **Bounded retention.** Input magnitude does not grow the run frontier, merge
