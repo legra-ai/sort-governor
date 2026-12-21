@@ -14,6 +14,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
 
+use crate::columns::{
+    ColumnRow,
+    ColumnSession,
+    Hold,
+};
 use crate::engine::budget::MemoryBudget;
 use crate::engine::{
     ReplayWriter,
@@ -119,5 +124,14 @@ impl SortLease {
             .with_fd_budget(Arc::clone(&self.fds))
             .with_memory_budget(Arc::clone(&self.memory))
             .hold_resource(Box::new(self))
+    }
+
+    /// Like [`Self::into_session`], for fixed-width rows that become a reusable
+    /// compressed run. The lease ends when the last run of the sort is dropped.
+    #[must_use]
+    pub fn into_column_session<R: ColumnRow<N>, const N: usize>(self) -> ColumnSession<R, N> {
+        let directory = self.scratch_dir.clone();
+        let (fds, memory) = (Arc::clone(&self.fds), Arc::clone(&self.memory));
+        ColumnSession::governed(self.plan, &directory, fds, memory, Hold::new(self))
     }
 }

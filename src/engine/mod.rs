@@ -3,10 +3,10 @@
 //! bounded async cascade merge over `async-fs-io`.
 
 pub(crate) mod budget;
-mod cleanup;
+pub(crate) mod cleanup;
 mod codec;
 mod merge;
-mod operation;
+pub(crate) mod operation;
 mod output;
 mod replay;
 mod row;
