@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: legra-ai/github-actions/.github/actions/prepare-cargo-release@9ca8c86f9afdf99c4166ef368d2d334154bec3a3
+      - uses: legra-ai/github-actions/.github/actions/prepare-cargo-release@145438d59f4c9236c6887d5c78567a19852c32a9
         id: release
         with:
           release-bump: patch
@@ -88,7 +88,7 @@ jobs:
           private-key: ${{ secrets.RELEASE_WRITER_APP_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-      - uses: legra-ai/github-actions/.github/actions/prepare-cargo-release@9ca8c86f9afdf99c4166ef368d2d334154bec3a3
+      - uses: legra-ai/github-actions/.github/actions/prepare-cargo-release@145438d59f4c9236c6887d5c78567a19852c32a9
         id: release
         with:
           release-bump: patch
@@ -136,11 +136,11 @@ jobs:
           fetch-depth: 0
           ref: ${{ needs.prepare.outputs.revision }}
       - uses: actions-rust-lang/setup-rust-toolchain@v2
-      - uses: legra-ai/github-actions/.github/actions/tag-tested-release@9ca8c86f9afdf99c4166ef368d2d334154bec3a3
+      - uses: legra-ai/github-actions/.github/actions/tag-tested-release@145438d59f4c9236c6887d5c78567a19852c32a9
         with:
           version: ${{ needs.prepare.outputs.version }}
           revision: ${{ needs.prepare.outputs.revision }}
-      - uses: legra-ai/github-actions/.github/actions/generate-changelog@9ca8c86f9afdf99c4166ef368d2d334154bec3a3
+      - uses: legra-ai/github-actions/.github/actions/generate-changelog@145438d59f4c9236c6887d5c78567a19852c32a9
         with:
           revision: ${{ needs.prepare.outputs.revision }}
           output-file: CHANGELOG_RELEASE.md
@@ -150,7 +150,7 @@ jobs:
           target_commitish: ${{ needs.prepare.outputs.revision }}
           body_path: CHANGELOG_RELEASE.md
           draft: true
-      - uses: legra-ai/github-actions/.github/actions/publish-tested-crate@9ca8c86f9afdf99c4166ef368d2d334154bec3a3
+      - uses: legra-ai/github-actions/.github/actions/publish-tested-crate@145438d59f4c9236c6887d5c78567a19852c32a9
         with:
           crate: sort-governor
           version: ${{ needs.prepare.outputs.version }}
