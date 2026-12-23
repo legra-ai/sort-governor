@@ -6,6 +6,7 @@ use std::sync::atomic::{
     Ordering,
 };
 
+use crate::engine::merge::HeadBound;
 use crate::error::SorterError;
 use crate::service::MemoryPressure;
 
@@ -138,14 +139,22 @@ pub(crate) struct RunResources {
     pub(crate) fds: Arc<tokio::sync::Semaphore>,
     pub(crate) memory: Arc<MemoryBudget>,
     pub(crate) io: Arc<crate::engine::operation::IoScope>,
+    /// What one open source of any merge holds at most.
+    pub(crate) heads: HeadBound,
 }
 impl RunResources {
     pub(crate) fn new(
         fds: Arc<tokio::sync::Semaphore>,
         memory: Arc<MemoryBudget>,
         io: Arc<crate::engine::operation::IoScope>,
+        heads: HeadBound,
     ) -> Self {
-        Self { fds, memory, io }
+        Self {
+            fds,
+            memory,
+            io,
+            heads,
+        }
     }
 }
 

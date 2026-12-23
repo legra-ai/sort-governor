@@ -39,12 +39,37 @@ impl HeadBound {
         let fits = usize::try_from(budget.headroom() / per_source).unwrap_or(usize::MAX);
         fits.min(wanted).max(MIN_MERGE_WIDTH)
     }
+
+    /// Most bytes each of `sources` open runs may read ahead, so that all of
+    /// them with their head rows stay in that half of the headroom. A run
+    /// still reads a whole frame when the share is smaller than that.
+    pub(crate) fn read_ahead(self, budget: &MemoryBudget, sources: usize) -> usize {
+        let sources = u64::try_from(sources.max(1)).unwrap_or(u64::MAX);
+        let share = budget.headroom() / sources.saturating_mul(2);
+        usize::try_from(share)
+            .unwrap_or(usize::MAX)
+            .saturating_sub(self.row_bytes)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::HeadBound;
     use crate::engine::budget::MemoryBudget;
+
+    #[test]
+    fn heads_and_read_ahead_of_every_source_fit_half_the_headroom() {
+        let mut heads = HeadBound::default();
+        heads.observe_row(2_176);
+        heads.observe_frame(2_110);
+        for limit in [1_u64 << 20, 8 << 20, 256 << 20] {
+            let budget = MemoryBudget::new(limit);
+            let width = heads.merge_width(&budget, 64);
+            let source = heads.read_ahead(&budget, width) + 2_176;
+            assert!(source >= 2_176 + 2_110, "a frame fits the share");
+            assert!((source * width) as u64 <= limit / 2);
+        }
+    }
 
     #[test]
     fn large_heads_narrow_the_merge_and_small_heads_keep_the_plan_fan_in() {

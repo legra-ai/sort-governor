@@ -42,6 +42,8 @@ pub(crate) struct RunReader<K, V> {
     offset: u64,
     remaining: u64,
     chunk: Option<ReadChunk>,
+    /// Most bytes one read takes beyond a single frame.
+    read_ahead: usize,
     budget: Arc<MemoryBudget>,
     io: Arc<IoScope>,
     marker: std::marker::PhantomData<(K, V)>,
@@ -72,6 +74,12 @@ impl<K: DeserializeOwned, V: DeserializeOwned> RunReader<K, V> {
         Ok(Self::from_position(path, 8, remaining, fds, budget, io))
     }
 
+    /// Limit each read to `bytes`, or to one frame if that is longer.
+    pub(crate) fn with_read_ahead(mut self, bytes: usize) -> Self {
+        self.read_ahead = bytes;
+        self
+    }
+
     pub(crate) fn from_position(
         path: &Path,
         offset: u64,
@@ -86,6 +94,7 @@ impl<K: DeserializeOwned, V: DeserializeOwned> RunReader<K, V> {
             offset,
             remaining,
             chunk: None,
+            read_ahead: usize::MAX,
             budget,
             io,
             marker: std::marker::PhantomData,
@@ -156,7 +165,9 @@ impl<K: DeserializeOwned, V: DeserializeOwned> RunReader<K, V> {
         // A single remaining frame (replay checkpoints) reads exactly; merge
         // and replay-to-end readers read ahead by a budget-sized chunk.
         let target = if self.remaining > 1 {
-            self.budget.io_chunk_bytes(needed)
+            self.budget
+                .io_chunk_bytes(needed)
+                .min(self.read_ahead.max(needed))
         } else {
             needed
         };

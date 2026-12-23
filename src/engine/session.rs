@@ -243,8 +243,7 @@ where
         self.failed = true;
         // bounded: at most 64 frontier entries, oldest first, so equal keys
         // keep chronological order, including the first row among them.
-        let spills =
-            std::mem::replace(&mut self.spills, SpillFrontier::new(self.plan)).into_paths();
+        let spills = std::mem::replace(&mut self.spills, SpillFrontier::new(self.plan)).into_runs();
         let dir = self.dir.clone();
         let io = self.cleanup.scope();
         let stream = cascade_and_stream::<K, V>(
@@ -252,8 +251,12 @@ where
             fan_in.max(2),
             dir,
             self.dedup,
-            self.heads,
-            RunResources::new(Arc::clone(&self.fds), Arc::clone(&self.budget), io),
+            RunResources::new(
+                Arc::clone(&self.fds),
+                Arc::clone(&self.budget),
+                io,
+                self.heads,
+            ),
         )
         .await?;
         Ok(SortOutput::new(
@@ -359,19 +362,20 @@ where
                 .join(format!("carry-{ordinal:020}-{merge:02}.cbor"));
             merge += 1;
             self.cleanup.scope().work().carry_merge();
-            let width = self.heads.merge_width(&self.budget, carry.paths().len());
+            let width = self.heads.merge_width(&self.budget, carry.runs().len());
             let merged = merge_carry_to_file::<K, V>(
-                carry.paths(),
+                carry.runs(),
                 output,
                 width,
                 &RunResources::new(
                     Arc::clone(&self.fds),
                     Arc::clone(&self.budget),
                     self.cleanup.scope(),
+                    self.heads,
                 ),
             )
             .await?;
-            self.spills.settle(carry, merged);
+            self.spills.settle(&carry, merged);
         }
         self.failed = false;
         Ok(())

@@ -29,11 +29,10 @@ pub struct WorkStats {
     pub bytes_read: u64,
     /// Original runs spilled from the session buffer.
     pub runs_spilled: u64,
-    /// Final-cascade passes that folded runs before the streaming merge.
-    pub merge_passes: u64,
-    /// Multi-run groups merged to a file by those passes.
+    /// Groups merged to a file because more runs were left than the next
+    /// merge may open.
     pub merge_groups: u64,
-    /// Pairwise carry compactions of the session spill frontier.
+    /// Merges of the session spill frontier while rows still arrive.
     pub carry_merges: u64,
     /// Peak number of merge-source readers open at the same time.
     pub max_open_merge_readers: u64,
@@ -47,7 +46,6 @@ pub(crate) struct WorkCounters {
     bytes_written: AtomicU64,
     bytes_read: AtomicU64,
     runs_spilled: AtomicU64,
-    merge_passes: AtomicU64,
     merge_groups: AtomicU64,
     carry_merges: AtomicU64,
     open_merge_readers: AtomicU64,
@@ -109,10 +107,6 @@ impl WorkCounters {
         Self::add(&self.runs_spilled, 1);
     }
 
-    pub(crate) fn merge_pass(&self) {
-        Self::add(&self.merge_passes, 1);
-    }
-
     pub(crate) fn merge_group(&self) {
         Self::add(&self.merge_groups, 1);
     }
@@ -134,7 +128,6 @@ impl WorkCounters {
             bytes_written: load(&self.bytes_written),
             bytes_read: load(&self.bytes_read),
             runs_spilled: load(&self.runs_spilled),
-            merge_passes: load(&self.merge_passes),
             merge_groups: load(&self.merge_groups),
             carry_merges: load(&self.carry_merges),
             max_open_merge_readers: load(&self.max_open_merge_readers),
@@ -157,9 +150,6 @@ impl WorkCounters {
 
     #[inline]
     pub(crate) fn run_spilled(&self) {}
-
-    #[inline]
-    pub(crate) fn merge_pass(&self) {}
 
     #[inline]
     pub(crate) fn merge_group(&self) {}

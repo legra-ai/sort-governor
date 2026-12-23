@@ -46,6 +46,10 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 name = "work_bounds"
 required-features = ["work-stats"]
 
+[[test]]
+name = "merge_frontier"
+required-features = ["work-stats"]
+
 [build-dependencies]
 rhusky = "2.0.20"
 
