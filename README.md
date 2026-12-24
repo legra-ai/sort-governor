@@ -36,9 +36,10 @@ engine uses fully asynchronous [`async-fs-io`](https://crates.io/crates/async-fs
 operations and a bounded merge frontier. A sort keeps up to sixty-four spilled files, and
 merges adjacent ones while rows arrive only when it spills more. When the input
 ends, files are merged first only if there are more than the final merge may
-open, and then as few and as small ones as possible. The files of a merge share
-half of the free memory budget, so their read buffers shrink when there are many
-of them. Readers retain positions and checked row counts,
+open, and then as few and as small ones as possible. The read
+buffers of a merge together take at most 16 MiB and a quarter of the free memory
+budget, or one row for each file if that is more. So a merge of many files
+leaves room for other sorts while its reader is slow. Readers retain positions and checked row counts,
 rather than open files, between pulls.
 
 ## Usage
