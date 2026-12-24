@@ -5,6 +5,15 @@ use crate::engine::budget::MemoryBudget;
 /// Narrowest merge that still reduces the run count.
 const MIN_MERGE_WIDTH: usize = 2;
 
+/// Most bytes that the sources of one merge hold together, unless their
+/// frames alone take more. A merge keeps them while its reader is slow, and
+/// the other sorts of the process need the same pool.
+const MAX_SOURCES_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Fraction of the headroom that the sources of one merge may fill by
+/// reading ahead.
+const READ_AHEAD_HEADROOM_SHARE: u64 = 4;
+
 /// Upper bound on what one open merge source keeps charged: its decoded head
 /// row plus a read chunk covering that head's frame. Every run a session
 /// writes, including merged runs, re-encodes rows the session admitted, so
@@ -41,11 +50,13 @@ impl HeadBound {
     }
 
     /// Most bytes each of `sources` open runs may read ahead, so that all of
-    /// them with their head rows stay in that half of the headroom. A run
-    /// still reads a whole frame when the share is smaller than that.
+    /// them with their head rows hold at most [`MAX_SOURCES_BYTES`] and a
+    /// quarter of the headroom. A run still reads a whole frame when its
+    /// share is smaller; [`Self::merge_width`] leaves room for that.
     pub(crate) fn read_ahead(self, budget: &MemoryBudget, sources: usize) -> usize {
         let sources = u64::try_from(sources.max(1)).unwrap_or(u64::MAX);
-        let share = budget.headroom() / sources.saturating_mul(2);
+        let all = (budget.headroom() / READ_AHEAD_HEADROOM_SHARE).min(MAX_SOURCES_BYTES);
+        let share = all / sources;
         usize::try_from(share)
             .unwrap_or(usize::MAX)
             .saturating_sub(self.row_bytes)
@@ -65,9 +76,18 @@ mod tests {
         for limit in [1_u64 << 20, 8 << 20, 256 << 20] {
             let budget = MemoryBudget::new(limit);
             let width = heads.merge_width(&budget, 64);
-            let source = heads.read_ahead(&budget, width) + 2_176;
-            assert!(source >= 2_176 + 2_110, "a frame fits the share");
+            let source = heads.read_ahead(&budget, width).max(2_110) + 2_176;
             assert!((source * width) as u64 <= limit / 2);
+        }
+    }
+
+    #[test]
+    fn read_ahead_of_one_merge_has_a_ceiling_however_many_runs_it_opens() {
+        let budget = MemoryBudget::new(256 << 20);
+        for sources in [1, 8, 16, 17, 64] {
+            let read_ahead = HeadBound::default().read_ahead(&budget, sources);
+            assert!((read_ahead * sources) as u64 <= super::MAX_SOURCES_BYTES);
+            assert!(read_ahead >= 256 * 1024, "{sources} sources: {read_ahead}");
         }
     }
 
