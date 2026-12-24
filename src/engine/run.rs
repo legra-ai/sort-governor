@@ -10,9 +10,11 @@
 //! or permit outlives it and cancellation keeps the existing ownership rules.
 
 mod reader;
+mod spilled;
 mod writer;
 
 pub(crate) use reader::RunReader;
+pub(crate) use spilled::SpilledRun;
 pub(crate) use writer::RunWriter;
 
 #[cfg(test)]

@@ -7,6 +7,7 @@ use super::{
     MAX_FRONTIER_RUNS,
     SpillFrontier,
 };
+use crate::engine::run::SpilledRun;
 use crate::plan::SortPlan;
 
 fn external(max_fan_in: u32) -> SortPlan {
@@ -40,17 +41,22 @@ impl Spiller {
         self.next += 1;
         self.peak = self.peak.max(self.frontier.len());
         while let Some(carry) = self.frontier.next_carry() {
-            self.widest = self.widest.max(carry.paths().len());
-            let first = carry.paths()[0]
+            self.widest = self.widest.max(carry.runs().len());
+            let first = carry.runs()[0]
+                .path()
                 .to_str()
                 .unwrap()
                 .split('-')
                 .next()
                 .unwrap();
-            let last = carry.paths()[carry.paths().len() - 1].to_str().unwrap();
+            let last = carry.runs()[carry.runs().len() - 1]
+                .path()
+                .to_str()
+                .unwrap();
             let last = last.rsplit('-').next().unwrap();
             let merged = PathBuf::from(format!("{first}-{last}"));
-            self.frontier.settle(carry, merged);
+            let merged = SpilledRun::merged(merged, carry.runs());
+            self.frontier.settle(&carry, merged);
         }
     }
 
@@ -58,8 +64,8 @@ impl Spiller {
     /// `0..next` in order.
     fn assert_chronological(self) {
         let mut expected = 0u64;
-        for path in self.frontier.into_paths() {
-            let name = path.to_str().unwrap().to_owned();
+        for run in self.frontier.into_runs() {
+            let name = run.path().to_str().unwrap().to_owned();
             let mut bounds = name.split('-').map(|n| n.parse::<u64>().unwrap());
             let first = bounds.next().unwrap();
             let last = bounds.next().unwrap_or(first);
@@ -90,18 +96,27 @@ fn carry_width_is_the_plan_fan_in_capped_at_sixteen() {
 
 #[test]
 fn frontier_never_exceeds_sixty_four_runs() {
-    // Fan-in 16 keeps up to 15 runs per level: past four full levels the
-    // frontier would pass 64 without forced merges.
     let mut spiller = Spiller::new(external(64));
     for _ in 0..400_000 {
         spiller.spill();
         assert!(spiller.frontier.len() <= MAX_FRONTIER_RUNS);
     }
-    assert!(
-        spiller.peak > MAX_FRONTIER_RUNS,
-        "forced merges must engage"
-    );
+    assert_eq!(spiller.peak, MAX_FRONTIER_RUNS + 1);
     spiller.assert_chronological();
+}
+
+#[test]
+fn no_run_is_merged_while_the_frontier_has_room() {
+    for max_fan_in in [2, 16, 32, 64] {
+        let mut spiller = Spiller::new(external(max_fan_in));
+        for _ in 0..MAX_FRONTIER_RUNS {
+            spiller.spill();
+        }
+        assert_eq!(spiller.widest, 0, "max_fan_in {max_fan_in}");
+        assert_eq!(spiller.frontier.len(), MAX_FRONTIER_RUNS);
+        spiller.spill();
+        assert!(spiller.widest > 0, "max_fan_in {max_fan_in}");
+    }
 }
 
 #[test]

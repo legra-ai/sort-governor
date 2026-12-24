@@ -1,72 +1,69 @@
 //! Fold many runs into at most `width` runs with adjacent group merges.
 
+use std::ops::Range;
 use std::path::{
     Path,
     PathBuf,
 };
-use std::sync::Arc;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::merge_group_to_file;
 use crate::engine::budget::RunResources;
+use crate::engine::run::SpilledRun;
 use crate::error::SorterError;
 
-/// Where one fold pass writes the merge of one adjacent group.
+/// Where a fold writes the merge of one adjacent group.
 pub(crate) enum FoldNames<'a> {
-    /// Final cascade passes inside the scratch directory.
+    /// Groups merged before the final merge, inside the scratch directory.
     Cascade(&'a Path),
-    /// Intermediate passes of one carry, beside its output run.
+    /// Groups merged before one carry, beside its output run.
     Carry(&'a Path),
 }
 
 impl FoldNames<'_> {
-    fn path(&self, pass: u32, group: usize) -> PathBuf {
+    fn path(&self, step: usize) -> PathBuf {
         match self {
-            Self::Cascade(dir) => dir.join(format!("merge-{pass:03}-{group:05}.cbor")),
-            Self::Carry(out) => out.with_extension(format!("fold-{pass:03}-{group:05}.cbor")),
+            Self::Cascade(dir) => dir.join(format!("merge-{step:05}.cbor")),
+            Self::Carry(out) => out.with_extension(format!("fold-{step:05}.cbor")),
         }
     }
 }
 
-/// Merge adjacent groups of `width` runs, oldest first so equal keys keep
-/// their order, until at most `width` runs remain. Spent inputs are deleted.
+/// The adjacent runs to merge next, so that at most `width` runs remain
+/// after as little rewriting as possible. `None` when that is so already.
+///
+/// The first group has just the size that lets every later group, and the
+/// merge that follows, be `width` wide. Among the groups of that size it is
+/// the one with the least input, and the oldest of those.
+pub(super) fn next_group(runs: &[SpilledRun], width: usize) -> Option<Range<usize>> {
+    let excess = runs.len().checked_sub(width).filter(|excess| *excess > 0)?;
+    let size = (excess - 1) % (width - 1) + 2;
+    (0..=runs.len() - size)
+        .map(|start| start..start + size)
+        .min_by_key(|group| SpilledRun::originals(&runs[group.clone()]))
+}
+
+/// Merge adjacent runs, oldest first so equal keys keep their order, until
+/// at most `width` runs remain. Spent inputs are deleted.
 pub(crate) async fn fold_to_width<K, V>(
-    mut runs: Vec<PathBuf>,
+    mut runs: Vec<SpilledRun>,
     width: usize,
     names: FoldNames<'_>,
     resources: &RunResources,
-) -> Result<Vec<PathBuf>, SorterError>
+) -> Result<Vec<SpilledRun>, SorterError>
 where
     K: Ord + Clone + Serialize + DeserializeOwned,
     V: Serialize + DeserializeOwned,
 {
-    let mut pass = 0u32;
-    while runs.len() > width {
-        // bounded: callers hand over at most 64 frontier paths.
-        resources.io.work().merge_pass();
-        let mut next = Vec::new();
-        for (group_idx, group) in runs.chunks(width).enumerate() {
-            if group.len() == 1 {
-                next.push(group[0].clone());
-                continue;
-            }
-            resources.io.work().merge_group();
-            next.push(
-                merge_group_to_file::<K, V>(
-                    group,
-                    names.path(pass, group_idx),
-                    false,
-                    Arc::clone(&resources.fds),
-                    Arc::clone(&resources.memory),
-                    Arc::clone(&resources.io),
-                )
-                .await?,
-            );
-        }
-        runs = next;
-        pass += 1;
+    let mut step = 0;
+    while let Some(group) = next_group(&runs, width) {
+        resources.io.work().merge_group();
+        let merged =
+            merge_group_to_file::<K, V>(&runs[group.clone()], names.path(step), resources).await?;
+        runs.splice(group, [merged]);
+        step += 1;
     }
     Ok(runs)
 }
@@ -74,25 +71,20 @@ where
 /// Merge one frontier carry into `out`, first folding it to `width` runs
 /// when the memory budget cannot hold every carry source open at once.
 pub(crate) async fn merge_carry_to_file<K, V>(
-    paths: &[PathBuf],
+    runs: &[SpilledRun],
     out: PathBuf,
     width: usize,
     resources: &RunResources,
-) -> Result<PathBuf, SorterError>
+) -> Result<SpilledRun, SorterError>
 where
     K: Ord + Clone + Serialize + DeserializeOwned,
     V: Serialize + DeserializeOwned,
 {
-    // bounded: one carry spans at most `MAX_CARRY_FAN_IN` paths.
+    // bounded: one carry spans at most `MAX_CARRY_FAN_IN` runs.
     let folded =
-        fold_to_width::<K, V>(paths.to_vec(), width, FoldNames::Carry(&out), resources).await?;
-    merge_group_to_file::<K, V>(
-        &folded,
-        out,
-        false,
-        Arc::clone(&resources.fds),
-        Arc::clone(&resources.memory),
-        Arc::clone(&resources.io),
-    )
-    .await
+        fold_to_width::<K, V>(runs.to_vec(), width, FoldNames::Carry(&out), resources).await?;
+    merge_group_to_file::<K, V>(&folded, out, resources).await
 }
+
+#[cfg(test)]
+mod tests;

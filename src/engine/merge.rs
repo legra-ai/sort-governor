@@ -1,10 +1,10 @@
 //! Bounded, async, cascade k-way merge over spilled runs.
 //!
 //! At most `fan_in` run files are open at once. When the run count exceeds
-//! `fan_in`, runs are merged in passes — each pass folds groups of `fan_in`
-//! runs into one — until `≤ fan_in` remain, then the final merge streams
-//! values out lazily. The session compacts runs during ingestion so this
-//! final cascade receives at most 64 paths. Readers and head rows stay
+//! `fan_in`, the fewest and smallest adjacent runs that bring it down to
+//! `fan_in` are merged first, then the final merge streams values out
+//! lazily. The session compacts runs during ingestion so this final cascade
+//! receives at most 64 runs. Readers and head rows stay
 //! bounded by `fan_in`; file merges also hold one output writer.
 
 use std::path::{
@@ -20,7 +20,6 @@ use futures_util::{
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio::sync::Semaphore;
 
 use self::fold::{
     FoldNames,
@@ -32,11 +31,11 @@ use crate::engine::budget::{
     MemoryCharge,
     RunResources,
 };
-use crate::engine::operation::IoScope;
 use crate::engine::row::RunRow;
 use crate::engine::run::{
     RunReader,
     RunWriter,
+    SpilledRun,
 };
 use crate::engine::work::OpenReader;
 use crate::error::SorterError;
@@ -67,12 +66,18 @@ where
     /// Open a run and buffer its first row. Returns `None` for an empty run.
     async fn open(
         path: &Path,
-        fds: Arc<Semaphore>,
-        budget: Arc<MemoryBudget>,
-        io: Arc<IoScope>,
+        read_ahead: usize,
+        resources: &RunResources,
     ) -> Result<Option<Self>, SorterError> {
-        let open = OpenReader::new(&io);
-        let mut reader = RunReader::open(path, fds, budget, io).await?;
+        let open = OpenReader::new(&resources.io);
+        let mut reader = RunReader::open(
+            path,
+            Arc::clone(&resources.fds),
+            Arc::clone(&resources.memory),
+            Arc::clone(&resources.io),
+        )
+        .await?
+        .with_read_ahead(read_ahead);
         match reader.next_row().await? {
             Some(head) => Ok(Some(Self {
                 head: Some(head),
@@ -144,21 +149,15 @@ where
     }
 
     async fn open(
-        paths: &[PathBuf],
+        runs: &[SpilledRun],
         dedup: bool,
-        fds: Arc<Semaphore>,
-        budget: Arc<MemoryBudget>,
-        io: Arc<IoScope>,
+        resources: &RunResources,
     ) -> Result<Self, SorterError> {
-        let mut state = Self::new(paths.len(), dedup, Arc::clone(&budget))?;
-        for path in paths {
-            if let Some(source) = MergeSource::<K, V>::open(
-                path,
-                Arc::clone(&fds),
-                Arc::clone(&budget),
-                Arc::clone(&io),
-            )
-            .await?
+        let mut state = Self::new(runs.len(), dedup, Arc::clone(&resources.memory))?;
+        let read_ahead = resources.heads.read_ahead(&resources.memory, runs.len());
+        for run in runs {
+            if let Some(source) =
+                MergeSource::<K, V>::open(run.path(), read_ahead, resources).await?
             {
                 state.sources.push(source);
                 state.enqueue(state.sources.len() - 1);
@@ -221,63 +220,53 @@ where
     }
 }
 
-/// Merge a group of runs into one new run file, deleting the inputs.
+/// Merge a group of runs into one new run file, deleting the inputs. Equal
+/// keys all stay: only the final merge collapses them.
 pub(crate) async fn merge_group_to_file<K, V>(
-    paths: &[PathBuf],
+    runs: &[SpilledRun],
     out: PathBuf,
-    dedup: bool,
-    fds: Arc<Semaphore>,
-    budget: Arc<MemoryBudget>,
-    io: Arc<IoScope>,
-) -> Result<PathBuf, SorterError>
+    resources: &RunResources,
+) -> Result<SpilledRun, SorterError>
 where
     K: Ord + Clone + Serialize + DeserializeOwned,
     V: Serialize + DeserializeOwned,
 {
-    let mut state = MergeState::<K, V>::open(
-        paths,
-        dedup,
-        Arc::clone(&fds),
-        Arc::clone(&budget),
-        Arc::clone(&io),
+    let mut state = MergeState::<K, V>::open(runs, false, resources).await?;
+    let mut writer = RunWriter::create(
+        out,
+        Arc::clone(&resources.fds),
+        Arc::clone(&resources.memory),
+        Arc::clone(&resources.io),
     )
     .await?;
-    let mut writer =
-        RunWriter::create(out, Arc::clone(&fds), Arc::clone(&budget), Arc::clone(&io)).await?;
     while let Some(row) = state.next_row().await? {
         writer.write_row(&row).await?;
     }
     let merged = writer.finish().await?;
     drop(state);
-    for path in paths {
-        async_fs_io::remove_if_exists(path).await?;
+    for run in runs {
+        async_fs_io::remove_if_exists(run.path()).await?;
     }
-    Ok(merged)
+    Ok(SpilledRun::merged(merged, runs))
 }
 
-/// Fold `runs` down to at most `fan_in` files — fewer when `heads` says
-/// the budget cannot hold that many sources open — then stream the final
-/// merge. The session retains cleanup ownership throughout this setup.
+/// Fold `runs` down to at most `fan_in` files — fewer when the budget cannot
+/// hold that many sources open — then stream the final merge. The session
+/// retains cleanup ownership throughout this setup.
 pub(crate) async fn cascade_and_stream<K, V>(
-    runs: Vec<PathBuf>,
+    runs: Vec<SpilledRun>,
     fan_in: usize,
     dir: PathBuf,
     dedup: bool,
-    heads: HeadBound,
     resources: RunResources,
 ) -> Result<ValueStream<V>, SorterError>
 where
     K: Ord + Clone + Serialize + DeserializeOwned + Send + 'static,
     V: Serialize + DeserializeOwned + Send + 'static,
 {
-    let width = heads.merge_width(&resources.memory, fan_in);
+    let width = resources.heads.merge_width(&resources.memory, fan_in);
     let runs = fold_to_width::<K, V>(runs, width, FoldNames::Cascade(&dir), &resources).await?;
-    let RunResources {
-        fds,
-        memory: budget,
-        io,
-    } = resources;
-    let state = MergeState::<K, V>::open(&runs, dedup, fds, budget, io).await?;
+    let state = MergeState::<K, V>::open(&runs, dedup, &resources).await?;
     Ok(value_stream(state))
 }
 
