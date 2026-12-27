@@ -5,10 +5,21 @@ use crate::engine::budget::MemoryBudget;
 /// Narrowest merge that still reduces the run count.
 const MIN_MERGE_WIDTH: usize = 2;
 
+/// Bytes that every open source may read ahead, however long the longest row
+/// of the sort is. Each read opens the file, so a source without this room
+/// would open it twice for every short row: for its length and for the row.
+/// Larger values make merges narrower in pools of a few MiB.
+const MIN_READ_AHEAD_BYTES: usize = 16 * 1024;
+
 /// Most bytes that the sources of one merge hold together, unless their
-/// frames alone take more. A merge keeps them while its reader is slow, and
-/// the other sorts of the process need the same pool.
+/// longest rows and smallest reads alone take more. A merge keeps them while
+/// its reader is slow, and the other sorts of the process need the same pool.
 const MAX_SOURCES_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Fraction of the headroom that the sources of one merge may take at all.
+/// The rest covers the row in flight, its output chunk and the transient
+/// read buffers.
+const SOURCES_HEADROOM_SHARE: u64 = 2;
 
 /// Fraction of the headroom that the sources of one merge may fill by
 /// reading ahead.
@@ -35,29 +46,43 @@ impl HeadBound {
         self.frame_bytes = self.frame_bytes.max(frame_bytes);
     }
 
+    /// The head row with the longest frame or the smallest read-ahead.
     fn source_bytes(self) -> u64 {
-        u64::try_from(self.row_bytes.saturating_add(self.frame_bytes)).unwrap_or(u64::MAX)
+        let chunk = self.frame_bytes.max(MIN_READ_AHEAD_BYTES);
+        u64::try_from(self.row_bytes.saturating_add(chunk)).unwrap_or(u64::MAX)
     }
 
     /// Widest merge of up to `wanted` runs whose open sources fit half the
-    /// current headroom; the other half covers the row in flight, its output
-    /// chunk and the transient read buffers. Never below two, the narrowest
-    /// merge that makes progress.
+    /// current headroom, each with a read-ahead of [`MIN_READ_AHEAD_BYTES`].
+    /// Never below two, the narrowest merge that makes progress.
     pub(crate) fn merge_width(self, budget: &MemoryBudget, wanted: usize) -> usize {
-        let per_source = self.source_bytes().saturating_mul(2).max(1);
-        let fits = usize::try_from(budget.headroom() / per_source).unwrap_or(usize::MAX);
+        let admitted = budget.headroom() / SOURCES_HEADROOM_SHARE;
+        let fits = usize::try_from(admitted / self.source_bytes()).unwrap_or(usize::MAX);
         fits.min(wanted).max(MIN_MERGE_WIDTH)
     }
 
     /// Most bytes each of `sources` open runs may read ahead, so that all of
     /// them with their head rows hold at most [`MAX_SOURCES_BYTES`] and a
-    /// quarter of the headroom. A run still reads a whole frame when its
-    /// share is smaller; [`Self::merge_width`] leaves room for that.
+    /// quarter of the headroom.
+    ///
+    /// Long rows can use up that share. Each source then still reads
+    /// [`MIN_READ_AHEAD_BYTES`] ahead, from the half of the headroom that
+    /// [`Self::merge_width`] admitted the sources for and never beyond it. A
+    /// run reads a whole frame when that is longer.
     pub(crate) fn read_ahead(self, budget: &MemoryBudget, sources: usize) -> usize {
+        let headroom = budget.headroom();
+        let shared = (headroom / READ_AHEAD_HEADROOM_SHARE).min(MAX_SOURCES_BYTES);
+        let admitted = headroom / SOURCES_HEADROOM_SHARE;
+        self.beside_head(shared, sources).max(
+            self.beside_head(admitted, sources)
+                .min(MIN_READ_AHEAD_BYTES),
+        )
+    }
+
+    /// What one of `sources` has left of `bytes` beside its head row.
+    fn beside_head(self, bytes: u64, sources: usize) -> usize {
         let sources = u64::try_from(sources.max(1)).unwrap_or(u64::MAX);
-        let all = (budget.headroom() / READ_AHEAD_HEADROOM_SHARE).min(MAX_SOURCES_BYTES);
-        let share = all / sources;
-        usize::try_from(share)
+        usize::try_from(bytes / sources)
             .unwrap_or(usize::MAX)
             .saturating_sub(self.row_bytes)
     }
@@ -78,6 +103,41 @@ mod tests {
             let width = heads.merge_width(&budget, 64);
             let source = heads.read_ahead(&budget, width).max(2_110) + 2_176;
             assert!((source * width) as u64 <= limit / 2);
+        }
+    }
+
+    /// Every pair of a longest row and a longest frame, in small and large
+    /// pools: the sources that are admitted read ahead, within their half.
+    #[test]
+    fn every_admitted_source_reads_ahead_within_half_the_headroom() {
+        for (row, frame) in [
+            (600, 620),
+            (300 << 10, 300 << 10),
+            (8 << 20, 8 << 20),
+            (8 << 20, 100),
+            (100, 8 << 20),
+        ] {
+            let mut heads = HeadBound::default();
+            heads.observe_row(row);
+            heads.observe_frame(frame);
+            for limit in [1_u64 << 20, 8 << 20, 32 << 20, 256 << 20, 4 << 30] {
+                let budget = MemoryBudget::new(limit);
+                let width = heads.merge_width(&budget, 64);
+                for sources in 2..=width {
+                    let read_ahead = heads.read_ahead(&budget, sources);
+                    let needed = super::MIN_READ_AHEAD_BYTES.max(frame);
+                    let held = ((row + read_ahead.max(frame)) * sources) as u64;
+                    // Two sources open even when they do not fit; then they
+                    // read no more ahead than what is left of the half.
+                    if ((row + needed) * sources) as u64 <= limit / 2 {
+                        assert!(read_ahead >= super::MIN_READ_AHEAD_BYTES);
+                        assert!(held <= limit / 2, "{row} {frame} {limit} {sources}");
+                    } else {
+                        assert_eq!(sources, 2, "{row} {frame} {limit}");
+                        assert!(((row + read_ahead) * 2) as u64 <= limit / 2 || read_ahead == 0);
+                    }
+                }
+            }
         }
     }
 

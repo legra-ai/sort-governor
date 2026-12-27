@@ -38,7 +38,9 @@ merges adjacent ones while rows arrive only when it spills more. When the input
 ends, files are merged first only if there are more than the final merge may
 open, and then as few and as small ones as possible. The read
 buffers of a merge together take at most 16 MiB and a quarter of the free memory
-budget, or one row for each file if that is more. So a merge of many files
+budget, or one row for each file if that is more. Beside a very long row every
+file still gets 16 KiB to read ahead: a merge opens fewer files when the memory
+budget has no room for that. So a merge of many files
 leaves room for other sorts while its reader is slow. Readers retain positions and checked row counts,
 rather than open files, between pulls.
 

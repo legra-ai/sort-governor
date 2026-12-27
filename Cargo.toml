@@ -47,6 +47,10 @@ name = "work_bounds"
 required-features = ["work-stats"]
 
 [[test]]
+name = "long_rows"
+required-features = ["work-stats"]
+
+[[test]]
 name = "merge_frontier"
 required-features = ["work-stats"]
 
