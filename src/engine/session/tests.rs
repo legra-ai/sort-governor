@@ -211,3 +211,31 @@ async fn underestimated_in_memory_input_spills_at_the_runtime_byte_limit() {
     }
     assert!(stream.next().await.is_none());
 }
+
+/// Callers await one push for each row, and without optimisation their
+/// frames have room for several copies of its future. So it must not contain
+/// the work of a spill.
+#[tokio::test]
+async fn future_of_one_push_is_small() {
+    /// Room for the state of the push beside its rows.
+    const STATE_BYTES: usize = 256;
+    /// Without optimisation the row is there as argument, as local and as run
+    /// row.
+    const COPIES_OF_ROW: usize = 4;
+
+    fn assert_small<K, V>(row: (K, V))
+    where
+        K: Ord + Clone + serde::Serialize + serde::de::DeserializeOwned + Send + 'static,
+        V: serde::Serialize + serde::de::DeserializeOwned + Send + 'static,
+    {
+        let mut session =
+            SortSession::<K, V>::with_temp_dir(SortPlan::InMemory, &std::env::temp_dir(), false);
+        let (key, value) = row;
+        let bytes = size_of_val(&session.push(key, value));
+        let limit = STATE_BYTES + COPIES_OF_ROW * size_of::<(K, V)>();
+        assert!(bytes <= limit, "{bytes} bytes, more than {limit}");
+    }
+
+    assert_small((1_u64, 1_u64));
+    assert_small(("key".to_owned(), [0_u64; 32]));
+}
