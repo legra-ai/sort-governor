@@ -5,9 +5,9 @@
 /// Default in-memory ceiling: sorts estimated at or below this never spill
 /// when the budget has headroom.
 const DEFAULT_IN_MEMORY_CEILING_BYTES: u64 = 8 * 1024 * 1024;
-/// Default hard cap on concurrently-open merge readers per sort.
+/// Default hard cap on the files that one merge reads.
 const DEFAULT_MAX_FAN_IN: u32 = 64;
-/// Initial fair-share divisor for the planner's head fan-in.
+/// Divisor for the fan-in ceiling that comes from a descriptor limit.
 const DEFAULT_SORT_FAIR_SHARE: u32 = 8;
 /// Default file descriptors reserved for everything that is not sorting
 /// (sockets, the block store, journals, …).
@@ -61,7 +61,8 @@ impl SorterConfig {
         self.in_memory_ceiling_bytes
     }
 
-    /// Hard cap on concurrently-open merge readers per sort.
+    /// Hard cap on the files that one merge reads. It holds none of them open
+    /// between two reads.
     #[must_use]
     pub fn max_fan_in(&self) -> u32 {
         self.max_fan_in
