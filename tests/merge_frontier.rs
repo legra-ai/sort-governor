@@ -1,11 +1,17 @@
 //! Spilled files are merged into larger ones only when there are more of them
 //! than the final merge may open, and a wide merge stays within the budget.
 
+use std::sync::Arc;
+
 use futures_util::StreamExt;
 use sort_governor::{
     SortPlan,
     SortSession,
+    SortSpec,
+    SorterConfig,
     SorterError,
+    SorterHandle,
+    StaticPressure,
     WorkStats,
 };
 
@@ -164,5 +170,44 @@ async fn read_buffers_of_a_wide_merge_leave_room_for_every_head() {
                 panic!("rows of {payload_bytes} in {memory_bytes} bytes: {error}")
             });
         }
+    }
+}
+
+/// A merge holds no file open between two reads. So it can read all files of a
+/// sort, even if one file may be open at a time and other sorts are waiting.
+#[tokio::test]
+async fn few_descriptors_and_waiting_sorts_cause_no_extra_merge() {
+    const FILES: u64 = 40;
+    for descriptors in [1, 6, 32] {
+        let root = tempfile::tempdir().expect("temp root");
+        let sorter = SorterHandle::spawn(
+            SorterConfig::default(),
+            descriptors,
+            Arc::new(StaticPressure::new(8 << 20, 0)),
+            root.path().to_owned(),
+        );
+        let mut waiting = Vec::new();
+        for _ in 0..7 {
+            let lease = sorter.submit(SortSpec::new(0, 0)).await.expect("lease");
+            waiting.push(lease.into_session::<u64, u64>(false));
+        }
+        let lease = sorter.submit(SortSpec::new(0, 0)).await.expect("lease");
+        let mut session = lease.into_session::<u64, u64>(false);
+        // A file has the smallest run buffer, 1 MiB.
+        let rows = FILES * 16;
+        for row in 0..rows {
+            let key = (row * 7919) % rows;
+            let bytes = 64 << 10;
+            session.push_with_size(key, key, bytes).await.expect("push");
+        }
+        let mut output = session.finish().await.expect("finish");
+        for key in 0..rows {
+            assert_eq!(output.next().await.expect("a row").expect("a row"), key);
+        }
+        assert!(output.next().await.is_none());
+        let stats = output.work_stats();
+        assert_eq!(stats.runs_spilled, FILES, "{stats:?}");
+        assert_eq!(stats.merge_groups, 0, "{descriptors} files: {stats:?}");
+        drop(waiting);
     }
 }

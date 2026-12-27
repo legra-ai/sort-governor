@@ -1,5 +1,5 @@
 //! Exhaustive unit coverage for the pure planner — every branch of the
-//! in-memory-vs-external decision and the fan-in / run-buffer rationing.
+//! in-memory-vs-external decision and the run-buffer rationing.
 
 use crate::config::SorterConfig;
 use crate::plan::kind::SortPlan;
@@ -58,9 +58,9 @@ fn large_sort_with_plentiful_fds_uses_full_fan_in() {
 }
 
 #[test]
-fn fd_pressure_shrinks_fan_in_and_raises_run_buffer() {
-    // Only 4 usable fds -> tiny fan-in, so the planner spends memory (max run
-    // buffer) to keep the pass depth bounded.
+fn fd_pressure_raises_the_run_buffer_and_keeps_the_fan_in() {
+    // Only 4 usable fds, so the planner spends memory (max run buffer) on
+    // fewer runs. A merge holds no file open, so it can still have many.
     let spec = SortSpec::new(1_000_000_000, 10 * GIB);
     let snap = SorterSnapshot::new(2 * GIB, 0, 4, 0);
     let cfg = SorterConfig::default();
@@ -69,32 +69,26 @@ fn fd_pressure_shrinks_fan_in_and_raises_run_buffer() {
             run_buffer_bytes,
             max_fan_in,
         } => {
-            assert_eq!(max_fan_in, 4);
+            assert_eq!(max_fan_in, cfg.max_fan_in());
             assert_eq!(run_buffer_bytes as u64, cfg.max_run_buffer_bytes());
         }
         SortPlan::InMemory => panic!("must spill"),
     }
 }
 
+/// Files are open only while they are read, so neither the free descriptors
+/// nor the other sorts make a merge narrower.
 #[test]
-fn concurrent_sorts_divide_the_fd_budget() {
-    // 1000 usable fds shared across 16 sorts (15 active + this one) -> 62.
-    let spec = SortSpec::new(1_000_000_000, 10 * GIB);
-    let snap = SorterSnapshot::new(4 * GIB, 0, 1_000, 15);
-    match plan(&spec, &snap) {
-        SortPlan::External { max_fan_in, .. } => assert_eq!(max_fan_in, 62),
-        SortPlan::InMemory => panic!("must spill"),
-    }
-}
-
-#[test]
-fn fan_in_never_drops_below_two() {
-    // Exactly one usable fd still yields a workable two-way merge.
-    let spec = SortSpec::new(1_000_000_000, 10 * GIB);
-    let snap = SorterSnapshot::new(4 * GIB, 0, 1, 0);
-    match plan(&spec, &snap) {
-        SortPlan::External { max_fan_in, .. } => assert_eq!(max_fan_in, 2),
-        SortPlan::InMemory => panic!("must spill"),
+fn the_fan_in_does_not_depend_on_descriptors_or_other_sorts() {
+    let spec = SortSpec::new(0, 0);
+    for (descriptors, sorts) in [(1_000, 0), (1_000, 15), (32, 5), (1, 0), (0, 40)] {
+        let snap = SorterSnapshot::new(4 * GIB, 0, descriptors, sorts);
+        match plan(&spec, &snap) {
+            SortPlan::External { max_fan_in, .. } => {
+                assert_eq!(max_fan_in, SorterConfig::default().max_fan_in());
+            }
+            SortPlan::InMemory => panic!("must spill"),
+        }
     }
 }
 
@@ -114,7 +108,8 @@ fn run_buffer_clamps_to_the_floor() {
 
 #[test]
 fn run_buffer_is_capped_by_available_memory() {
-    // Small fan-in wants a 256 MiB buffer, but only 50 MiB is available.
+    // A small share of the descriptors wants a 256 MiB buffer, but only 50 MiB is
+    // available.
     let spec = SortSpec::new(1_000_000_000, 10 * GIB);
     let snap = SorterSnapshot::new(50 * MIB, 0, 4, 0);
     let cfg = SorterConfig::default();
@@ -123,7 +118,7 @@ fn run_buffer_is_capped_by_available_memory() {
             run_buffer_bytes,
             max_fan_in,
         } => {
-            assert_eq!(max_fan_in, 4);
+            assert_eq!(max_fan_in, cfg.max_fan_in());
             assert_eq!(run_buffer_bytes as u64, 50 * MIB);
         }
         SortPlan::InMemory => panic!("must spill"),

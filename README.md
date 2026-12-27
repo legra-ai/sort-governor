@@ -19,7 +19,7 @@ nested sorts and replay readers can make progress under the same descriptor cap.
 Constructing an external sort ad hoc at every call site produces four
 independent failures once sorts run concurrently or inputs get large:
 
-1. **Unbounded merge fan-in.** Opening one reader per spilled run exhausts
+1. **Unbounded merge fan-in.** Keeping one file open per spilled run exhausts
    the process descriptor table (`EMFILE`) as soon as run count exceeds the
    soft limit.
 2. **Two budgets that fight.** A memory limit that shrinks the run buffer
@@ -42,7 +42,8 @@ budget, or one row for each file if that is more. Beside a very long row every
 file still gets 16 KiB to read ahead: a merge opens fewer files when the memory
 budget has no room for that. So a merge of many files
 leaves room for other sorts while its reader is slow. Readers retain positions and checked row counts,
-rather than open files, between pulls.
+rather than open files, between pulls. So a merge can read up to sixty-four files
+with any number of descriptors and any number of other sorts.
 
 ## Usage
 

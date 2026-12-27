@@ -12,7 +12,7 @@ pub enum SortPlan {
     External {
         /// In-memory run size before a spill, in bytes.
         run_buffer_bytes: usize,
-        /// Maximum run files open simultaneously during the merge.
+        /// Maximum run files that one merge reads.
         max_fan_in: u32,
     },
 }

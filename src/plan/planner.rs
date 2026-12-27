@@ -21,10 +21,15 @@ impl SortPlanner {
     ///
     /// A sort stays in memory only when it both fits under the configured
     /// ceiling *and* the budget has the headroom to hold it. Otherwise it
-    /// spills, with the fan-in rationed from the global file-descriptor
-    /// headroom (so concurrent sorts cannot collectively exhaust the fd
-    /// table) and the run buffer sized *against* that fan-in to keep the
-    /// merge-pass depth bounded.
+    /// spills, with the configured fan-in and a run buffer sized *against*
+    /// this sort's share of the file descriptors to keep the merge-pass depth
+    /// bounded.
+    ///
+    /// The fan-in does not depend on the descriptors. A merge opens a file
+    /// for each read and closes it again, so the permits limit how many reads
+    /// run at the same time and not how many files a merge can have. What a
+    /// merge does keep, a row and a read buffer for each file, is limited by
+    /// the memory budget when it starts.
     #[must_use]
     pub fn plan(spec: &SortSpec, snap: &SorterSnapshot, cfg: &SorterConfig) -> SortPlan {
         let available = snap.available_memory_bytes();
@@ -34,36 +39,28 @@ impl SortPlanner {
         {
             return SortPlan::InMemory;
         }
-        let max_fan_in = Self::ration_fan_in(snap, cfg);
-        let run_buffer_bytes = Self::size_run_buffer(spec, snap, cfg, max_fan_in);
         SortPlan::External {
-            run_buffer_bytes,
-            max_fan_in,
+            run_buffer_bytes: Self::size_run_buffer(spec, snap, cfg),
+            max_fan_in: cfg.max_fan_in(),
         }
     }
 
     /// Share the available file descriptors across the sorts in flight,
-    /// floored at 2 (a merge needs at least two inputs) and capped at the
-    /// configured ceiling. `fd_headroom` is already net of the safety
-    /// margin (the actor carves the margin out when it sizes the fd
-    /// semaphore), so the margin is not subtracted again here.
-    fn ration_fan_in(snap: &SorterSnapshot, cfg: &SorterConfig) -> u32 {
+    /// floored at 2 and capped at the configured fan-in. `fd_headroom` is
+    /// already net of the safety margin (the actor carves the margin out
+    /// when it sizes the fd semaphore), so the margin is not subtracted
+    /// again here.
+    fn descriptor_share(snap: &SorterSnapshot, cfg: &SorterConfig) -> u32 {
         let share = snap.fd_headroom() / snap.active_external_sorts().saturating_add(1);
         share.clamp(2, cfg.max_fan_in())
     }
 
-    /// Pick a run buffer so the run count stays within `max_fan_in²` — at
-    /// most a two-pass cascade — without requesting more memory than is
-    /// available. Under fd pressure (small fan-in) this raises the buffer
-    /// rather than letting the run count explode; the cascade merge remains
-    /// correct for any run count, so this only bounds pass depth.
-    fn size_run_buffer(
-        spec: &SortSpec,
-        snap: &SorterSnapshot,
-        cfg: &SorterConfig,
-        max_fan_in: u32,
-    ) -> usize {
-        let fan = u64::from(max_fan_in);
+    /// Pick a run buffer so the run count stays within the square of the
+    /// descriptor share, without requesting more memory than is available.
+    /// Under fd pressure this raises the buffer: fewer runs need fewer opens.
+    /// The cascade merge remains correct for any run count.
+    fn size_run_buffer(spec: &SortSpec, snap: &SorterSnapshot, cfg: &SorterConfig) -> usize {
+        let fan = u64::from(Self::descriptor_share(snap, cfg));
         let target = if spec.estimated_bytes() == 0 {
             Self::unknown_size_target(snap)
         } else {

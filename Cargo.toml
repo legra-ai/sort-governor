@@ -54,6 +54,10 @@ required-features = ["work-stats"]
 name = "merge_frontier"
 required-features = ["work-stats"]
 
+[[test]]
+name = "open_sorts"
+required-features = ["work-stats"]
+
 [build-dependencies]
 rhusky = "2.0.20"
 
