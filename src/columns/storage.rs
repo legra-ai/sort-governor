@@ -42,7 +42,9 @@ pub trait ColumnStorage: Send + Sync + Sized + 'static {
         256 * 1024
     }
 
-    /// How many cursors that take `bytes` each may be open in one merge.
+    /// How many cursors that take `bytes` each may be open in one merge. The
+    /// plan of the sort allows up to 64, whatever other sorts do. A storage
+    /// that keeps a file open for each cursor has to allow fewer.
     fn cursors(&self, bytes: usize) -> usize {
         let _ = bytes;
         usize::MAX

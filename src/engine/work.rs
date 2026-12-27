@@ -27,6 +27,8 @@ pub struct WorkStats {
     pub bytes_written: u64,
     /// Bytes read back from run files.
     pub bytes_read: u64,
+    /// Reads of run files. Each opens the file and closes it again.
+    pub reads: u64,
     /// Original runs spilled from the session buffer.
     pub runs_spilled: u64,
     /// Groups merged to a file because more runs were left than the next
@@ -45,6 +47,7 @@ pub(crate) struct WorkCounters {
     perform_ops: AtomicU64,
     bytes_written: AtomicU64,
     bytes_read: AtomicU64,
+    reads: AtomicU64,
     runs_spilled: AtomicU64,
     merge_groups: AtomicU64,
     carry_merges: AtomicU64,
@@ -101,6 +104,7 @@ impl WorkCounters {
 
     pub(crate) fn read(&self, bytes: usize) {
         Self::add(&self.bytes_read, bytes);
+        Self::add(&self.reads, 1);
     }
 
     pub(crate) fn run_spilled(&self) {
@@ -127,6 +131,7 @@ impl WorkCounters {
             perform_ops: load(&self.perform_ops),
             bytes_written: load(&self.bytes_written),
             bytes_read: load(&self.bytes_read),
+            reads: load(&self.reads),
             runs_spilled: load(&self.runs_spilled),
             merge_groups: load(&self.merge_groups),
             carry_merges: load(&self.carry_merges),

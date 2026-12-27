@@ -1,11 +1,12 @@
 //! Bounded, async, cascade k-way merge over spilled runs.
 //!
-//! At most `fan_in` run files are open at once. When the run count exceeds
+//! One merge reads at most `fan_in` run files. When the run count exceeds
 //! `fan_in`, the fewest and smallest adjacent runs that bring it down to
 //! `fan_in` are merged first, then the final merge streams values out
 //! lazily. The session compacts runs during ingestion so this final cascade
 //! receives at most 64 runs. Readers and head rows stay
-//! bounded by `fan_in`; file merges also hold one output writer.
+//! bounded by `fan_in`; file merges also hold one output writer. No file stays
+//! open: each read opens its file and closes it again.
 
 use std::path::{
     Path,

@@ -32,10 +32,11 @@ pub struct SorterHandle {
 }
 
 impl SorterHandle {
-    /// Spawn the governor and return a handle to it. `fd_budget` is the
-    /// number of usable file descriptors the Sorter may ration (the process
-    /// soft limit minus a safety margin); sorts spill under unique
-    /// directories beneath `scratch_root`.
+    /// Spawn the governor and return a handle to it. All sorts together have
+    /// at most `fd_budget` files open at the same time; more reads and writes
+    /// wait. It does not limit how many files a merge reads, because a merge
+    /// opens a file for each read and closes it again. Sorts spill under
+    /// unique directories beneath `scratch_root`.
     ///
     /// # Panics
     /// Panics if the descriptor budget is zero.

@@ -42,9 +42,13 @@ impl Default for SorterConfig {
 }
 
 impl SorterConfig {
-    /// Derive caps from the process's soft file-descriptor limit, clamping
-    /// the per-sort fan-in ceiling so it can never approach the limit even
-    /// before the live snapshot rations it further.
+    /// Caps for a process that may have `soft_fd_limit` files open. One merge
+    /// reads at most an eighth of the files that the safety margin leaves,
+    /// and at most 64.
+    ///
+    /// Sorting does not need this lower cap, because a merge holds no file
+    /// open between two reads. [`Self::default`] works with every limit, and
+    /// merges fewer files twice.
     #[must_use]
     pub fn from_fd_limit(soft_fd_limit: u32) -> Self {
         let usable = soft_fd_limit.saturating_sub(DEFAULT_FD_SAFETY_MARGIN);
