@@ -6,6 +6,7 @@ use std::path::{
     Path,
     PathBuf,
 };
+use std::pin::Pin;
 use std::sync::Arc;
 
 use frontier::SpillFrontier;
@@ -310,7 +311,16 @@ where
     }
 
     /// Sort and write the current buffer to a new run file.
-    async fn spill(&mut self) -> Result<(), SorterError> {
+    ///
+    /// The future is large, and almost no row needs it. It is on the heap, so
+    /// that the futures of the callers, and the frames that poll them, stay
+    /// small: one allocation for each run, none for each row.
+    #[inline(never)]
+    fn spill(&mut self) -> Pin<Box<impl Future<Output = Result<(), SorterError>>>> {
+        Box::pin(self.write_run())
+    }
+
+    async fn write_run(&mut self) -> Result<(), SorterError> {
         if self.buffer.is_empty() {
             return Ok(());
         }
