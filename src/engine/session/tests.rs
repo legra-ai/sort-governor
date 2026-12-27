@@ -214,10 +214,10 @@ async fn underestimated_in_memory_input_spills_at_the_runtime_byte_limit() {
 
 /// Callers await one push for each row, and without optimisation their
 /// frames have room for several copies of its future. So it must not contain
-/// the work of a spill.
+/// the work of a spill, and the end of a sort not that of a merge.
 #[tokio::test]
-async fn future_of_one_push_is_small() {
-    /// Room for the state of the push beside its rows.
+async fn futures_of_a_session_are_small() {
+    /// Room for the state beside the rows.
     const STATE_BYTES: usize = 256;
     /// Without optimisation the row is there as argument, as local and as run
     /// row.
@@ -233,7 +233,9 @@ async fn future_of_one_push_is_small() {
         let (key, value) = row;
         let bytes = size_of_val(&session.push(key, value));
         let limit = STATE_BYTES + COPIES_OF_ROW * size_of::<(K, V)>();
-        assert!(bytes <= limit, "{bytes} bytes, more than {limit}");
+        assert!(bytes <= limit, "push: {bytes} bytes, more than {limit}");
+        let bytes = size_of_val(&session.finish());
+        assert!(bytes <= STATE_BYTES, "finish: {bytes} bytes");
     }
 
     assert_small((1_u64, 1_u64));

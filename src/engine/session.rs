@@ -247,7 +247,8 @@ where
         let spills = std::mem::replace(&mut self.spills, SpillFrontier::new(self.plan)).into_runs();
         let dir = self.dir.clone();
         let io = self.cleanup.scope();
-        let stream = cascade_and_stream::<K, V>(
+        // On the heap, as the work of a spill: sorts in memory do not need it.
+        let stream = Box::pin(cascade_and_stream::<K, V>(
             spills,
             fan_in.max(2),
             dir,
@@ -258,7 +259,7 @@ where
                 io,
                 self.heads,
             ),
-        )
+        ))
         .await?;
         Ok(SortOutput::new(
             stream,
