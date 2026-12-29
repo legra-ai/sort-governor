@@ -348,7 +348,7 @@ where
             },
         )
         .await?;
-        let path = self.dir.join(format!("run-{ordinal:020}.cbor"));
+        let path = self.dir.join(format!("run-{ordinal:020}.rows"));
         let mut writer = RunWriter::create(
             path,
             Arc::clone(&self.fds),
@@ -370,7 +370,7 @@ where
         while let Some(carry) = self.spills.next_carry() {
             let output = self
                 .dir
-                .join(format!("carry-{ordinal:020}-{merge:02}.cbor"));
+                .join(format!("carry-{ordinal:020}-{merge:02}.rows"));
             merge += 1;
             self.cleanup.scope().work().carry_merge();
             let width = self.heads.merge_width(&self.budget, carry.runs().len());

@@ -30,8 +30,8 @@ work-stats = []
 
 [dependencies]
 async-fs-io = "0.2"
-ciborium = "0.2"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+rmp-serde = "1.3"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tokio = { version = "1.44", features = ["rt", "sync"] }

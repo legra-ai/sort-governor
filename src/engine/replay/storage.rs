@@ -42,7 +42,7 @@ impl ReplayInner {
         cleanup.set_fd_budget(Arc::clone(&fds));
         let scope = cleanup.scope();
         Arc::new(Self {
-            path: dir.join("rows.cbor"),
+            path: dir.join("rows.rows"),
             dir,
             fds,
             budget,

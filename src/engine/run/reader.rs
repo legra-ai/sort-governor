@@ -16,6 +16,7 @@ use crate::engine::budget::{
     MemoryBudget,
     MemoryCharge,
 };
+use crate::engine::codec;
 use crate::engine::operation::{
     IoScope,
     perform,
@@ -127,8 +128,8 @@ impl<K: DeserializeOwned, V: DeserializeOwned> RunReader<K, V> {
             .checked_add(len)
             .ok_or(SorterError::RunLimit)?;
         let bytes = self.buffered(frame).await?;
-        let mut row: RunRow<K, V> = ciborium::de::from_reader(&bytes[FRAME_HEADER_BYTES..frame])
-            .map_err(|error| {
+        let mut row: RunRow<K, V> =
+            codec::decode(&bytes[FRAME_HEADER_BYTES..frame]).map_err(|error| {
                 SorterError::Decode(format!("{error} (run {})", self.path.display()))
             })?;
         let chunk = self.chunk.as_mut().expect("buffered chunk");

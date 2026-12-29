@@ -25,8 +25,8 @@ pub(crate) enum FoldNames<'a> {
 impl FoldNames<'_> {
     fn path(&self, step: usize) -> PathBuf {
         match self {
-            Self::Cascade(dir) => dir.join(format!("merge-{step:05}.cbor")),
-            Self::Carry(out) => out.with_extension(format!("fold-{step:05}.cbor")),
+            Self::Cascade(dir) => dir.join(format!("merge-{step:05}.rows")),
+            Self::Carry(out) => out.with_extension(format!("fold-{step:05}.rows")),
         }
     }
 }

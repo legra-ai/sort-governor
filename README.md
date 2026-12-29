@@ -118,7 +118,7 @@ lifetimes even when callers share a temporary root.
 key/value size, including owned capacities and nested data. Shared backing may
 be conservatively overcounted. `push` is for values without owned heap data.
 The engine separately charges row-vector capacities, cloned merge keys, bounded
-frontier/path metadata, measured CBOR frames, file-buffer working space and
+frontier/path metadata, measured row frames, file-buffer working space and
 in-flight operation bookkeeping. A record that cannot fit fails with a typed
 budget error before its frame allocation. Returned values transfer to their
 consumer, which must account for any values it retains. Reservations are not a
@@ -257,7 +257,11 @@ whether that stays in memory, and gets its own errors back.
   the session so later calls cannot produce partial results.
 
 Row keys and values must implement `serde::Serialize` and
-`serde::de::DeserializeOwned`; spilled runs are framed CBOR.
+`serde::de::DeserializeOwned`; spilled runs are framed `MessagePack`, with the
+field names of your types, so every Serde attribute works as it does in a
+format with names. One value is lost on the way: `Some(None)` and `Some(())`
+come back as `None`. A row that nests deeper than 256 arrays, maps and enums is
+a decode error.
 
 ## License
 

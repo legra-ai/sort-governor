@@ -36,7 +36,7 @@ impl Fixture {
     fn new() -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
         Self {
-            path: dir.path().join("run.cbor"),
+            path: dir.path().join("run.rows"),
             _dir: dir,
             fds: Arc::new(Semaphore::new(2)),
             budget: MemoryBudget::new(LIMIT_BYTES),
