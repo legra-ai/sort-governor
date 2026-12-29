@@ -46,7 +46,7 @@ where
             .checked_mul(std::mem::size_of::<RunRow<K, V>>())
             .ok_or(SorterError::RunLimit)?;
         let charge = self.budget.reserve(bytes)?;
-        self.buffer.reserve_exact(capacity - self.buffer.len());
+        self.move_buffer(capacity);
         assert_eq!(
             self.buffer.capacity(),
             capacity,
@@ -54,6 +54,26 @@ where
         );
         self.buffer_charge = Some(charge);
         Ok(())
+    }
+
+    /// Give the full buffer room for `capacity` rows. The caller has reserved
+    /// the new size while the old one is still charged.
+    ///
+    /// On macOS the rows move to a new block. `realloc` leaves the memory of
+    /// the earlier blocks with the process there, which was half to four
+    /// fifths of the peak of a formatter that sorts with this crate.
+    ///
+    /// Other systems keep `realloc`. On Linux a new block raised the peak for
+    /// one ontology of 10 MB from 108 to 129 MB, probably because the old and
+    /// the new block then exist at the same time.
+    fn move_buffer(&mut self, capacity: usize) {
+        if cfg!(target_os = "macos") {
+            let mut grown = Vec::with_capacity(capacity);
+            grown.append(&mut self.buffer);
+            self.buffer = grown;
+        } else {
+            self.buffer.reserve_exact(capacity - self.buffer.len());
+        }
     }
 
     pub(super) fn buffer_limit(&self) -> usize {

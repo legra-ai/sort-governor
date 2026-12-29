@@ -58,6 +58,10 @@ required-features = ["work-stats"]
 name = "open_sorts"
 required-features = ["work-stats"]
 
+[[test]]
+name = "shared_budget"
+required-features = ["work-stats"]
+
 [build-dependencies]
 rhusky = "2.0.20"
 
