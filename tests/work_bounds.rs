@@ -17,8 +17,8 @@ use sort_governor::{
 
 /// Payload bytes per row, like small serialized triples plus keys.
 const PAYLOAD_BYTES: usize = 600;
-/// Upper bound on per-frame overhead: 12-byte header plus CBOR framing of
-/// the key, ordinal and string length.
+/// Upper bound on per-frame overhead: 12-byte header plus `MessagePack` framing
+/// of the key, ordinal and string length.
 const FRAME_OVERHEAD_BYTES: u64 = 64;
 /// The planner's minimum run buffer, where the regression hurt most.
 const MIN_RUN_BUFFER_BYTES: usize = 1 << 20;

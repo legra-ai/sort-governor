@@ -3,8 +3,8 @@
 //! Streamed callers open sorts with an unknown size (`SortSpec::new(0, 0)`).
 //! When every frame reopened its run file and such sorts spilled at the 1 MiB
 //! minimum run buffer, 20,000 rows of ~600 B took ~40 s in debug builds.
-//! Payloads are CBOR text (like serialized terms); a `Vec<u8>` would encode
-//! as 600 CBOR integers and measure the codec instead of run I/O.
+//! Payloads are text (like serialized terms); a `Vec<u8>` would encode
+//! as 600 integers and measure the codec instead of run I/O.
 
 use std::sync::Arc;
 use std::time::{

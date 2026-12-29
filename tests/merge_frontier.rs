@@ -15,7 +15,7 @@ use sort_governor::{
     WorkStats,
 };
 
-/// Bytes a frame has beyond its payload: header, key and CBOR framing.
+/// Bytes a frame has beyond its payload: header, key and `MessagePack` framing.
 const FRAME_OVERHEAD_BYTES: usize = 64;
 
 /// Equal-sized rows sorted through an exact number of spilled files.

@@ -180,9 +180,9 @@ async fn in_memory_plan_never_touches_the_scratch_dir() {
 async fn corrupt_run_row_surfaces_a_decode_error() {
     let (_guard, dir) = scratch();
     async_fs_io::ensure_dir(&dir).await.expect("dir");
-    let path = dir.join("bad.cbor");
+    let path = dir.join("bad.rows");
     let mut file = async_fs_io::AsyncFile::create(&path).await.expect("create");
-    // One row claimed, three bytes of garbage that is not a CBOR `RunRow`.
+    // One row claimed, three bytes of garbage that is not a `RunRow`.
     file.write_all(&1u64.to_le_bytes()).await.expect("count");
     file.write_all(&3u32.to_le_bytes()).await.expect("len");
     file.write_all(&64u64.to_le_bytes()).await.expect("weight");
@@ -209,7 +209,7 @@ async fn corrupt_run_row_surfaces_a_decode_error() {
 async fn truncated_run_surfaces_an_io_error() {
     let (_guard, dir) = scratch();
     async_fs_io::ensure_dir(&dir).await.expect("dir");
-    let path = dir.join("short.cbor");
+    let path = dir.join("short.rows");
     let mut file = async_fs_io::AsyncFile::create(&path).await.expect("create");
     // One row claimed, a 64-byte frame promised, but the file ends early.
     file.write_all(&1u64.to_le_bytes()).await.expect("count");
