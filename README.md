@@ -260,7 +260,8 @@ Row keys and values must implement `serde::Serialize` and
 `serde::de::DeserializeOwned`; spilled runs are framed `MessagePack`, with the
 field names of your types, so every Serde attribute works as it does in a
 format with names. One value is lost on the way: `Some(None)` and `Some(())`
-come back as `None`.
+come back as `None`. A row that nests deeper than 256 arrays, maps and enums is
+a decode error.
 
 ## License
 

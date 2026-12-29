@@ -20,8 +20,12 @@ use serde::de::{
 use crate::engine::budget::MemoryBudget;
 use crate::error::SorterError;
 
-/// As deep as a row may nest, so that a damaged one cannot use up the stack.
-const MAX_DEPTH: usize = 256;
+mod nesting;
+
+use nesting::{
+    MAX_DEPTH,
+    Nesting,
+};
 
 /// Counts the bytes of a row, up to a limit.
 struct Counter {
@@ -78,8 +82,12 @@ pub(crate) fn encode_into<T: Serialize>(
 
 /// Read one row, which takes all `bytes`.
 pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, String> {
+    if Nesting::is_too_deep(bytes) {
+        return Err(format!("the row nests deeper than {MAX_DEPTH} levels"));
+    }
     let mut reader = rmp_serde::Deserializer::from_read_ref(bytes);
-    reader.set_max_depth(MAX_DEPTH);
+    // It refuses the level at which its count reaches zero.
+    reader.set_max_depth(MAX_DEPTH + 1);
     let value = T::deserialize(&mut reader).map_err(|error| error.to_string())?;
     // Only at the end there is no further value to start with.
     match IgnoredAny::deserialize(&mut reader) {

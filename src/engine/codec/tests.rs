@@ -1,6 +1,7 @@
 //! A row that was written comes back equal, whatever its types ask of Serde.
 
 mod damaged;
+mod nesting;
 mod shapes;
 
 use std::fmt::Debug;
@@ -20,7 +21,8 @@ use crate::engine::row::RunRow;
 fn encoded<V: Serialize>(value: V) -> Result<Vec<u8>, String> {
     let mut row = RunRow::new(String::from("k\u{e9}y"), value);
     row.ordinal = 300;
-    let count = encoded_len(&row, &MemoryBudget::new(1024)).map_err(|error| error.to_string())?;
+    let count =
+        encoded_len(&row, &MemoryBudget::new(1 << 20)).map_err(|error| error.to_string())?;
     let mut buffer = Vec::with_capacity(count);
     let fits = encode_into(&row, &mut buffer).map_err(|error| error.to_string())?;
     assert!(fits && buffer.len() == count, "the count was {count}");

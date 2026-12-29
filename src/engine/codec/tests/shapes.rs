@@ -230,7 +230,7 @@ fn floating_numbers_keep_their_bits() {
 
 /// Written as bytes, and read without telling what is expected.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Id(Vec<u8>);
+pub(super) struct Id(pub(super) Vec<u8>);
 
 impl Serialize for Id {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

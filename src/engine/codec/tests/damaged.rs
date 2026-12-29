@@ -1,4 +1,4 @@
-//! Rows that are cut off, too long, changed or nested too deep.
+//! Rows that are cut off, too long or changed.
 
 use serde::{
     Deserialize,
@@ -46,18 +46,4 @@ fn a_damaged_row_is_an_error() {
             }
         }
     }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Deep(Vec<Deep>);
-
-/// Reading a row that nests too deep stops with an error, before the stack
-/// ends.
-#[test]
-fn a_row_that_nests_too_deep_is_an_error() {
-    let mut deep = Deep(Vec::new());
-    for _ in 0..400 {
-        deep = Deep(vec![deep]);
-    }
-    decode::<RunRow<String, Deep>>(&encoded(deep).unwrap()).unwrap_err();
 }
