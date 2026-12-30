@@ -1,7 +1,10 @@
 //! The storage of sessions that are given no other.
 
 use std::io::SeekFrom;
-use std::path::PathBuf;
+use std::path::{
+    Path,
+    PathBuf,
+};
 use std::sync::atomic::{
     AtomicU64,
     Ordering,
@@ -32,6 +35,13 @@ use crate::engine::operation::{
     IoScope,
     perform,
 };
+use crate::engine::seal::{
+    FileKind,
+    FileSeal,
+    RECORD_BYTES,
+    TAG_BYTES,
+    ensure_private_dir,
+};
 use crate::error::SorterError;
 
 /// Keeps runs in memory, or in a scratch directory that is removed after the
@@ -40,6 +50,7 @@ use crate::error::SorterError;
 /// All memory counts against the budget of the session. Files are removed on
 /// the Tokio runtime that drops the last run; like those of a
 /// [`crate::SortSession`], they stay behind when the process is killed.
+/// They are always encrypted, with a key that is only in memory.
 #[derive(Debug)]
 pub struct ColumnScratch {
     /// `None` keeps everything in memory.
@@ -92,15 +103,15 @@ impl ColumnScratch {
         }
     }
 
-    async fn create(&self, directory: &PathBuf) -> Result<(), SorterError> {
+    async fn create(&self, directory: &Path) -> Result<(), SorterError> {
         let arm = || {
             let cleanup = self.cleanup.lock();
             let mut cleanup = cleanup.unwrap_or_else(PoisonError::into_inner);
-            cleanup.arm(directory.clone());
+            cleanup.arm(directory.to_path_buf());
         };
         let created = self.created.get_or_try_init(|| async {
             arm();
-            async_fs_io::ensure_dir(directory).await
+            ensure_private_dir(directory).await
         });
         created.await?;
         Ok(())
@@ -128,7 +139,10 @@ impl ColumnStorage for ColumnScratch {
         ScratchWriter {
             scratch: Arc::clone(self),
             file: file.map(Arc::from),
+            seal: None,
+            records: 0,
             written: 0,
+            intact: true,
         }
     }
 
@@ -160,8 +174,14 @@ pub struct ScratchCharge(#[allow(dead_code, reason = "held for its drop")] Memor
 #[derive(Debug)]
 pub struct ScratchWriter {
     scratch: Arc<ColumnScratch>,
-    file: Option<Arc<std::path::Path>>,
+    file: Option<Arc<Path>>,
+    /// The key of the file, from before its first segment on.
+    seal: Option<Arc<FileSeal>>,
+    records: u64,
     written: u64,
+    /// Whether everything so far reached the file. Nothing may follow a failed
+    /// or cancelled write.
+    intact: bool,
 }
 impl ColumnWriter for ScratchWriter {
     type Error = SorterError;
@@ -174,29 +194,104 @@ impl ColumnWriter for ScratchWriter {
             let bytes = bytes.into_boxed_slice();
             return Ok(ScratchSegment(Place::Memory { bytes, charge }));
         };
+        if !std::mem::replace(&mut self.intact, false) {
+            return Err(SorterError::SessionFailed);
+        }
+        let seal = match &self.seal {
+            Some(seal) => Arc::clone(seal),
+            None => FileSeal::try_new(FileKind::Columns, &scratch.memory)?,
+        };
+        self.seal = Some(Arc::clone(&seal));
         let directory = scratch.directory.as_ref().expect("a file has a directory");
         scratch.create(directory).await?;
-        let (length, start) = (bytes.len(), self.written);
-        let working = scratch.memory.reserve_read_buffers(length)?;
-        let path = Arc::clone(file);
+        let records = SealedRecords {
+            seal,
+            first: self.records,
+            start: self.written,
+            length: bytes.len(),
+        };
+        let on_disk = records.on_disk(bytes.len());
+        let working = scratch.memory.reserve_read_buffers(on_disk)?;
+        let sealed = records.seal(&bytes)?;
+        drop(bytes);
+        let (path, start) = (Arc::clone(file), records.start);
         let write = async move {
             let mut file = if start == 0 {
                 AsyncFile::create_new(&path).await?
             } else {
                 AsyncFile::open_write_at_end(&path).await?
             };
-            file.write_all(&bytes).await?;
+            file.write_all(&sealed).await?;
             file.flush().await?;
             drop(working);
             Ok(())
         };
         scratch.perform(write).await?;
-        self.written += length as u64;
+        self.records += records.count();
+        self.written += on_disk as u64;
+        self.intact = true;
         Ok(ScratchSegment(Place::File {
             scratch: Arc::clone(scratch),
             path: Arc::clone(file),
-            start,
+            records,
         }))
+    }
+}
+
+/// Where the encrypted records of one segment are. All have [`RECORD_BYTES`]
+/// plain bytes, except for the last.
+#[derive(Clone, Debug)]
+struct SealedRecords {
+    seal: Arc<FileSeal>,
+    /// Number of the first record in its file.
+    first: u64,
+    /// Where that record starts.
+    start: u64,
+    /// Plain bytes of the segment.
+    length: usize,
+}
+impl SealedRecords {
+    fn count(&self) -> u64 {
+        self.length.div_ceil(RECORD_BYTES) as u64
+    }
+
+    /// Bytes in the file for the first `length` plain bytes, which end with a
+    /// record.
+    fn on_disk(&self, length: usize) -> usize {
+        debug_assert!(length == self.length || length.is_multiple_of(RECORD_BYTES));
+        length + length.div_ceil(RECORD_BYTES) * TAG_BYTES
+    }
+
+    fn seal(&self, bytes: &[u8]) -> Result<Vec<u8>, SorterError> {
+        let mut sealed = Vec::with_capacity(self.on_disk(bytes.len()));
+        for (number, record) in (self.first..).zip(bytes.chunks(RECORD_BYTES)) {
+            let start = sealed.len();
+            sealed.extend_from_slice(record);
+            let tag = self.seal.seal(number, &mut sealed[start..])?;
+            sealed.extend_from_slice(&tag);
+        }
+        Ok(sealed)
+    }
+
+    /// Decrypt whole records in place, the first of which is `number`, and
+    /// keep only their plain bytes. `false` if the file was changed.
+    fn open(&self, number: u64, bytes: &mut Vec<u8>) -> bool {
+        let mut to = 0;
+        let sizes = (0..bytes.len()).step_by(RECORD_BYTES + TAG_BYTES);
+        for (number, from) in (number..).zip(sizes) {
+            let end = bytes.len().min(from + RECORD_BYTES + TAG_BYTES);
+            let Some((record, tag)) = bytes[from..end].split_last_chunk_mut::<TAG_BYTES>() else {
+                return false;
+            };
+            if !self.seal.open(number, record, *tag) {
+                return false;
+            }
+            let length = record.len();
+            bytes.copy_within(from..from + length, to);
+            to += length;
+        }
+        bytes.truncate(to);
+        true
     }
 }
 
@@ -212,8 +307,8 @@ enum Place {
     },
     File {
         scratch: Arc<ColumnScratch>,
-        path: Arc<std::path::Path>,
-        start: u64,
+        path: Arc<Path>,
+        records: SealedRecords,
     },
 }
 impl ColumnSegment for ScratchSegment {
@@ -228,23 +323,43 @@ impl ColumnSegment for ScratchSegment {
     }
 
     async fn read(&self, at: usize, length: usize) -> Result<ScratchBytes, SorterError> {
-        let (scratch, path, start) = match &self.0 {
+        let (scratch, path, records) = match &self.0 {
             Place::Memory { .. } => unreachable!("only segments in files are read"),
             Place::File {
                 scratch,
                 path,
-                start,
-            } => (scratch, Arc::clone(path), *start + at as u64),
+                records,
+            } => (scratch, Arc::clone(path), records.clone()),
         };
-        let charge = scratch.memory.reserve(length)?;
-        let working = scratch.memory.reserve_read_buffers(length)?;
+        // Whole records around the wanted bytes.
+        let first = at / RECORD_BYTES * RECORD_BYTES;
+        let end = at
+            .checked_add(length)
+            .filter(|end| *end <= records.length)
+            .ok_or(SorterError::RunLimit)?;
+        let last = end.next_multiple_of(RECORD_BYTES).min(records.length);
+        let (skipped, on_disk) = (records.on_disk(first), records.on_disk(last));
+        let charge = scratch.memory.reserve(on_disk - skipped)?;
+        let working = scratch.memory.reserve_read_buffers(on_disk - skipped)?;
         let read = async move {
             let mut file = AsyncFile::open(&path).await?;
+            let start = records.start + skipped as u64;
+            if file.metadata().await?.len() < records.start + on_disk as u64 {
+                return Err(SorterError::FileChanged(path.to_path_buf()));
+            }
             file.seek(SeekFrom::Start(start)).await?;
-            let mut bytes = vec![0; length];
+            let mut bytes = vec![0; on_disk - skipped];
             file.read_exact(&mut bytes).await?;
             drop(working);
-            Ok(ScratchBytes { bytes, charge })
+            let number = records.first + (first / RECORD_BYTES) as u64;
+            if !records.open(number, &mut bytes) {
+                return Err(SorterError::FileChanged(path.to_path_buf()));
+            }
+            Ok(ScratchBytes {
+                bytes,
+                wanted: at - first..end - first,
+                charge,
+            })
         };
         scratch.perform(read).await
     }
@@ -253,12 +368,14 @@ impl ColumnSegment for ScratchSegment {
 /// Bytes that were read from a [`ColumnScratch`].
 #[derive(Debug)]
 pub struct ScratchBytes {
+    /// Whole records.
     bytes: Vec<u8>,
+    wanted: std::ops::Range<usize>,
     #[allow(dead_code, reason = "held for its drop")]
     charge: MemoryCharge,
 }
 impl AsRef<[u8]> for ScratchBytes {
     fn as_ref(&self) -> &[u8] {
-        &self.bytes
+        &self.bytes[self.wanted.clone()]
     }
 }

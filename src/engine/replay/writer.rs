@@ -20,6 +20,11 @@ use crate::engine::budget::MemoryBudget;
 use crate::engine::operation::perform;
 use crate::engine::row::RunRow;
 use crate::engine::run::RunWriter;
+use crate::engine::seal::{
+    FileKind,
+    FileSeal,
+    ensure_private_dir,
+};
 use crate::error::SorterError;
 use crate::service::SortLease;
 
@@ -95,7 +100,10 @@ impl<V: Serialize + DeserializeOwned + Send + 'static> ReplayWriter<V> {
             .and_then(|size| size.checked_mul(4))
             .and_then(|size| {
                 size.checked_add(
-                    std::mem::size_of::<Self>() + std::mem::size_of::<ReplayInner>() + 4096,
+                    std::mem::size_of::<Self>()
+                        + std::mem::size_of::<ReplayInner>()
+                        + std::mem::size_of::<FileSeal>()
+                        + 4096,
                 )
             })
             .ok_or(SorterError::RunLimit)?;
@@ -107,20 +115,24 @@ impl<V: Serialize + DeserializeOwned + Send + 'static> ReplayWriter<V> {
             Arc::clone(&inner.budget),
             directory.capacity(),
             async move {
-                async_fs_io::ensure_dir(directory).await?;
+                ensure_private_dir(&directory).await?;
                 Ok(())
             },
         )
         .await?;
-        self.writer = Some(
-            RunWriter::create(
-                inner.path.clone(),
-                Arc::clone(&inner.fds),
-                Arc::clone(&inner.budget),
-                Arc::clone(&inner.scope),
-            )
-            .await?,
-        );
+        let writer = RunWriter::create(
+            inner.path.clone(),
+            FileKind::Replay,
+            Arc::clone(&inner.fds),
+            Arc::clone(&inner.budget),
+            Arc::clone(&inner.scope),
+        )
+        .await?;
+        inner
+            .seal
+            .set(Arc::clone(writer.seal()))
+            .map_err(|_| SorterError::SessionFailed)?;
+        self.writer = Some(writer);
         Ok(())
     }
 

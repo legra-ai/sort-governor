@@ -6,7 +6,10 @@ use std::sync::Arc;
 use serde::de::DeserializeOwned;
 
 use super::storage::ReplayInner;
-use crate::engine::run::RunReader;
+use crate::engine::run::{
+    RowFile,
+    RunReader,
+};
 use crate::error::SorterError;
 
 /// One demand-driven read from a complete replay prefix.
@@ -42,7 +45,7 @@ impl<V> ReplayCursor<V> {
     pub(super) fn new(inner: Arc<ReplayInner>) -> Self {
         Self {
             inner,
-            offset: 8,
+            offset: 0,
             position: 0,
             marker: PhantomData,
         }
@@ -50,7 +53,7 @@ impl<V> ReplayCursor<V> {
 
     /// Return to the beginning without opening a file or copying rows.
     pub fn rewind(&mut self) {
-        self.offset = 8;
+        self.offset = 0;
         self.position = 0;
     }
 }
@@ -75,21 +78,27 @@ impl<V: DeserializeOwned> ReplayCursor<V> {
             .inner
             .budget
             .reserve(self.inner.path.capacity() + std::mem::size_of::<RunReader<(), V>>())?;
-        let mut reader: RunReader<(), V> = RunReader::from_position(
-            &self.inner.path,
-            self.offset,
-            1,
+        let next = self.position.checked_add(1).ok_or(SorterError::RunLimit)?;
+        let seal = self
+            .inner
+            .seal
+            .get()
+            .ok_or(SorterError::ReplaySourceFailed)?;
+        // Every row was appended on its own, so it is a record of its own.
+        let file = RowFile::new(self.inner.path.clone(), Arc::clone(seal), next, next);
+        let mut reader: RunReader<(), V> = RunReader::open(
+            file,
             Arc::clone(&self.inner.fds),
             Arc::clone(&self.inner.budget),
             Arc::clone(&self.inner.scope),
-        );
+        )
+        .starting_at(self.offset, self.position, 1);
         let row = reader
             .next_row()
             .await?
             .ok_or_else(|| SorterError::Decode("committed replay row is missing".into()))?;
         self.inner.publication.snapshot()?;
-        let next = self.position.checked_add(1).ok_or(SorterError::RunLimit)?;
-        self.offset = reader.position().0;
+        self.offset = reader.offset();
         self.position = next;
         Ok(ReplayStep::Item(row.value))
     }

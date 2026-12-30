@@ -6,7 +6,6 @@ use std::path::PathBuf;
 use futures_util::StreamExt;
 use tempfile::TempDir;
 
-use crate::engine::run::RunReader;
 use crate::engine::session::SortSession;
 use crate::error::SorterError;
 use crate::plan::SortPlan;
@@ -174,64 +173,6 @@ async fn in_memory_plan_never_touches_the_scratch_dir() {
         !dir.exists(),
         "an in-memory sort must not create a scratch dir"
     );
-}
-
-#[tokio::test]
-async fn corrupt_run_row_surfaces_a_decode_error() {
-    let (_guard, dir) = scratch();
-    async_fs_io::ensure_dir(&dir).await.expect("dir");
-    let path = dir.join("bad.rows");
-    let mut file = async_fs_io::AsyncFile::create(&path).await.expect("create");
-    // One row claimed, three bytes of garbage that is not a `RunRow`.
-    file.write_all(&1u64.to_le_bytes()).await.expect("count");
-    file.write_all(&3u32.to_le_bytes()).await.expect("len");
-    file.write_all(&64u64.to_le_bytes()).await.expect("weight");
-    file.write_all(&[0xff, 0xff, 0xff]).await.expect("body");
-    file.flush().await.expect("flush");
-    drop(file);
-
-    let mut reader: RunReader<u32, u32> = RunReader::open(
-        &path,
-        std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
-        crate::engine::budget::MemoryBudget::new(1024 * 1024),
-        std::sync::Arc::new(crate::engine::operation::IoScope::default()),
-    )
-    .await
-    .expect("open");
-    let err = reader
-        .next_row()
-        .await
-        .expect_err("garbage must not decode");
-    assert!(matches!(err, SorterError::Decode(_)), "got {err:?}");
-}
-
-#[tokio::test]
-async fn truncated_run_surfaces_an_io_error() {
-    let (_guard, dir) = scratch();
-    async_fs_io::ensure_dir(&dir).await.expect("dir");
-    let path = dir.join("short.rows");
-    let mut file = async_fs_io::AsyncFile::create(&path).await.expect("create");
-    // One row claimed, a 64-byte frame promised, but the file ends early.
-    file.write_all(&1u64.to_le_bytes()).await.expect("count");
-    file.write_all(&64u32.to_le_bytes()).await.expect("len");
-    file.write_all(&64u64.to_le_bytes()).await.expect("weight");
-    file.write_all(&[0u8; 8]).await.expect("partial body");
-    file.flush().await.expect("flush");
-    drop(file);
-
-    let mut reader: RunReader<u32, u32> = RunReader::open(
-        &path,
-        std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
-        crate::engine::budget::MemoryBudget::new(1024 * 1024),
-        std::sync::Arc::new(crate::engine::operation::IoScope::default()),
-    )
-    .await
-    .expect("open");
-    let err = reader
-        .next_row()
-        .await
-        .expect_err("a truncated run must fail");
-    assert!(matches!(err, SorterError::Io(_)), "got {err:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

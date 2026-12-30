@@ -3,20 +3,23 @@
 use std::path::PathBuf;
 
 use super::next_group;
-use crate::engine::run::SpilledRun;
+use crate::engine::run::{
+    RowFile,
+    SpilledRun,
+};
 
 /// Fold `count` original runs to `width`; returns the size of each group
 /// and the original runs rewritten in all.
 fn fold(count: usize, width: usize) -> (Vec<usize>, u64) {
     let mut runs: Vec<SpilledRun> = (0..count)
-        .map(|_| SpilledRun::spilled(PathBuf::new()))
+        .map(|_| SpilledRun::spilled(RowFile::unwritten(PathBuf::new())))
         .collect();
     let (mut sizes, mut rewritten) = (Vec::new(), 0);
     while let Some(group) = next_group(&runs, width) {
         assert!(group.len() >= 2 && group.len() <= width);
         sizes.push(group.len());
         rewritten += SpilledRun::originals(&runs[group.clone()]);
-        let merged = SpilledRun::merged(PathBuf::new(), &runs[group.clone()]);
+        let merged = SpilledRun::merged(RowFile::unwritten(PathBuf::new()), &runs[group.clone()]);
         runs.splice(group, [merged]);
     }
     assert!(runs.len() <= width);

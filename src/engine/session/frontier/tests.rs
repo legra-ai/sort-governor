@@ -1,13 +1,14 @@
 //! Frontier carry shape: width, bound, and chronological order.
 
-use std::path::PathBuf;
-
 use super::{
     MAX_CARRY_FAN_IN,
     MAX_FRONTIER_RUNS,
     SpillFrontier,
 };
-use crate::engine::run::SpilledRun;
+use crate::engine::run::{
+    RowFile,
+    SpilledRun,
+};
 use crate::plan::SortPlan;
 
 fn external(max_fan_in: u32) -> SortPlan {
@@ -37,7 +38,8 @@ impl Spiller {
     }
 
     fn spill(&mut self) {
-        self.frontier.push(PathBuf::from(format!("{}", self.next)));
+        self.frontier
+            .push(RowFile::unwritten(format!("{}", self.next).into()));
         self.next += 1;
         self.peak = self.peak.max(self.frontier.len());
         while let Some(carry) = self.frontier.next_carry() {
@@ -54,7 +56,7 @@ impl Spiller {
                 .to_str()
                 .unwrap();
             let last = last.rsplit('-').next().unwrap();
-            let merged = PathBuf::from(format!("{first}-{last}"));
+            let merged = RowFile::unwritten(format!("{first}-{last}").into());
             let merged = SpilledRun::merged(merged, carry.runs());
             self.frontier.settle(&carry, merged);
         }

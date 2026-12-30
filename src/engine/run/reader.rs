@@ -1,21 +1,20 @@
 //! Buffered run reader: one positioned read serves many decoded frames.
 
 use std::io::SeekFrom;
-use std::path::{
-    Path,
-    PathBuf,
-};
 use std::sync::Arc;
 
 use async_fs_io::AsyncFile;
 use serde::de::DeserializeOwned;
 use tokio::sync::Semaphore;
 
-use super::writer::FRAME_HEADER_BYTES;
-use crate::engine::budget::{
-    MemoryBudget,
-    MemoryCharge,
+use super::record::{
+    Decrypted,
+    OpenedRecords,
+    RECORD_HEADER_BYTES,
 };
+use super::spilled::RowFile;
+use super::writer::FRAME_HEADER_BYTES;
+use crate::engine::budget::MemoryBudget;
 use crate::engine::codec;
 use crate::engine::operation::{
     IoScope,
@@ -24,25 +23,15 @@ use crate::engine::operation::{
 use crate::engine::row::RunRow;
 use crate::error::SorterError;
 
-/// Bytes read from the file starting at the reader's logical offset.
-struct ReadChunk {
-    bytes: Vec<u8>,
-    consumed: usize,
-    _charge: MemoryCharge,
-}
-
-impl ReadChunk {
-    fn available(&self) -> &[u8] {
-        &self.bytes[self.consumed..]
-    }
-}
-
 pub(crate) struct RunReader<K, V> {
     fds: Arc<Semaphore>,
-    path: PathBuf,
+    file: RowFile,
+    /// Where record `record` starts, the first that was not read.
     offset: u64,
+    record: u64,
+    /// Rows that were not returned.
     remaining: u64,
-    chunk: Option<ReadChunk>,
+    chunk: Option<OpenedRecords>,
     /// Most bytes one read takes beyond a single frame.
     read_ahead: usize,
     budget: Arc<MemoryBudget>,
@@ -51,49 +40,19 @@ pub(crate) struct RunReader<K, V> {
 }
 
 impl<K: DeserializeOwned, V: DeserializeOwned> RunReader<K, V> {
-    pub(crate) async fn open(
-        path: &Path,
-        fds: Arc<Semaphore>,
-        budget: Arc<MemoryBudget>,
-        io: Arc<IoScope>,
-    ) -> Result<Self, SorterError> {
-        let input = path.to_path_buf();
-        let remaining = perform(
-            Arc::clone(&fds),
-            Arc::clone(&io),
-            Arc::clone(&budget),
-            input.capacity(),
-            async move {
-                let mut file = AsyncFile::open(&input).await?;
-                let mut count = [0; 8];
-                file.read_exact(&mut count).await?;
-                Ok(u64::from_le_bytes(count))
-            },
-        )
-        .await?;
-        io.work().read(8);
-        Ok(Self::from_position(path, 8, remaining, fds, budget, io))
-    }
-
-    /// Limit each read to `bytes`, or to one frame if that is longer.
-    pub(crate) fn with_read_ahead(mut self, bytes: usize) -> Self {
-        self.read_ahead = bytes;
-        self
-    }
-
-    pub(crate) fn from_position(
-        path: &Path,
-        offset: u64,
-        remaining: u64,
+    /// Read `file` from its start. Opening does no I/O.
+    pub(crate) fn open(
+        file: RowFile,
         fds: Arc<Semaphore>,
         budget: Arc<MemoryBudget>,
         io: Arc<IoScope>,
     ) -> Self {
         Self {
             fds,
-            path: path.to_path_buf(),
-            offset,
-            remaining,
+            offset: 0,
+            record: 0,
+            remaining: file.rows,
+            file,
             chunk: None,
             read_ahead: usize::MAX,
             budget,
@@ -102,8 +61,21 @@ impl<K: DeserializeOwned, V: DeserializeOwned> RunReader<K, V> {
         }
     }
 
-    pub(crate) fn position(&self) -> (u64, u64) {
-        (self.offset, self.remaining)
+    /// Start at record `record`, which is at `offset`, with `rows` rows to go.
+    pub(crate) fn starting_at(mut self, offset: u64, record: u64, rows: u64) -> Self {
+        (self.offset, self.record, self.remaining) = (offset, record, rows);
+        self
+    }
+
+    /// Limit each read to `bytes`, or to one frame if that is longer.
+    pub(crate) fn with_read_ahead(mut self, bytes: usize) -> Self {
+        self.read_ahead = bytes;
+        self
+    }
+
+    /// Where the first record starts that was not read.
+    pub(crate) fn offset(&self) -> u64 {
+        self.offset
     }
 
     pub(crate) async fn next_row(&mut self) -> Result<Option<RunRow<K, V>>, SorterError> {
@@ -111,7 +83,13 @@ impl<K: DeserializeOwned, V: DeserializeOwned> RunReader<K, V> {
             self.chunk = None;
             return Ok(None);
         }
-        let header = self.buffered(FRAME_HEADER_BYTES).await?;
+        if self.chunk.is_none() {
+            self.chunk = Some(self.next_records().await?);
+        }
+        let frames = self.chunk.as_ref().expect("opened records").available();
+        let header = frames
+            .first_chunk::<FRAME_HEADER_BYTES>()
+            .ok_or_else(|| self.changed())?;
         let len = usize::try_from(u32::from_le_bytes(
             header[..4].try_into().expect("u32 length"),
         ))
@@ -127,43 +105,56 @@ impl<K: DeserializeOwned, V: DeserializeOwned> RunReader<K, V> {
         let frame = FRAME_HEADER_BYTES
             .checked_add(len)
             .ok_or(SorterError::RunLimit)?;
-        let bytes = self.buffered(frame).await?;
-        let mut row: RunRow<K, V> =
-            codec::decode(&bytes[FRAME_HEADER_BYTES..frame]).map_err(|error| {
-                SorterError::Decode(format!("{error} (run {})", self.path.display()))
-            })?;
-        let chunk = self.chunk.as_mut().expect("buffered chunk");
-        chunk.consumed += frame;
-        self.offset = self
-            .offset
-            .checked_add(u64::try_from(frame).map_err(|_| SorterError::RunLimit)?)
-            .ok_or(SorterError::RunLimit)?;
+        let encoded = frames
+            .get(FRAME_HEADER_BYTES..frame)
+            .ok_or_else(|| self.changed())?;
+        let mut row: RunRow<K, V> = codec::decode(encoded).map_err(|error| {
+            SorterError::Decode(format!("{error} (run {})", self.file.path.display()))
+        })?;
+        let chunk = self.chunk.as_mut().expect("opened records");
+        chunk.consume(frame);
         self.remaining -= 1;
-        if self.remaining == 0 || chunk.available().is_empty() {
+        let emptied = chunk.available().is_empty();
+        if emptied {
             self.chunk = None;
+        }
+        // The last row ends the last record, and no other row does.
+        if self.remaining == 0 && !(emptied && self.record == self.file.records) {
+            return Err(self.changed());
         }
         row.retained_bytes = retained_bytes;
         row.charge = Some(row_charge);
         Ok(Some(row))
     }
 
-    /// At least `needed` unconsumed bytes, refilling from the logical offset.
-    async fn buffered(&mut self, needed: usize) -> Result<&[u8], SorterError> {
-        if self
-            .chunk
-            .as_ref()
-            .is_none_or(|chunk| chunk.available().len() < needed)
-        {
-            // Release the old chunk before admitting its successor; the
-            // unconsumed tail (under one frame) is read again from the file.
-            self.chunk = None;
-            self.chunk = Some(self.fill(needed).await?);
-        }
-        Ok(self.chunk.as_ref().expect("filled chunk").available())
+    fn changed(&self) -> SorterError {
+        SorterError::FileChanged(self.file.path.clone())
     }
 
-    async fn fill(&mut self, needed: usize) -> Result<ReadChunk, SorterError> {
-        // A single remaining frame (replay checkpoints) reads exactly; merge
+    /// Read and decrypt the next records, as many as one read takes.
+    async fn next_records(&mut self) -> Result<OpenedRecords, SorterError> {
+        let mut needed = RECORD_HEADER_BYTES;
+        loop {
+            let mut chunk = self.fill(needed).await?;
+            match chunk.decrypt(&self.file.seal, self.record, &self.file.path)? {
+                Decrypted::Records { on_disk, records } => {
+                    let on_disk = u64::try_from(on_disk).map_err(|_| SorterError::RunLimit)?;
+                    self.offset = self
+                        .offset
+                        .checked_add(on_disk)
+                        .ok_or(SorterError::RunLimit)?;
+                    self.record += records;
+                    return Ok(chunk);
+                }
+                Decrypted::NeedsBytes(whole) if whole > needed => needed = whole,
+                Decrypted::NeedsBytes(_) => return Err(self.changed()),
+            }
+        }
+    }
+
+    /// Read at least `needed` bytes, which start with a record.
+    async fn fill(&mut self, needed: usize) -> Result<OpenedRecords, SorterError> {
+        // A single remaining row (replay checkpoints) reads exactly; merge
         // and replay-to-end readers read ahead by a budget-sized chunk.
         let target = if self.remaining > 1 {
             self.budget
@@ -176,7 +167,7 @@ impl<K: DeserializeOwned, V: DeserializeOwned> RunReader<K, V> {
         // private file-buffer copies exist only during the read itself.
         let charge = self.budget.reserve(target)?;
         let transient = self.budget.reserve_read_buffers(target)?;
-        let path = self.path.clone();
+        let path = self.file.path.clone();
         let offset = self.offset;
         let bytes = perform(
             Arc::clone(&self.fds),
@@ -187,9 +178,10 @@ impl<K: DeserializeOwned, V: DeserializeOwned> RunReader<K, V> {
                 let _transient = transient;
                 let mut file = AsyncFile::open(&path).await?;
                 let on_disk = file.metadata().await?.len().saturating_sub(offset);
-                let size = usize::try_from(on_disk)
-                    .map_or(target, |on_disk| on_disk.min(target))
-                    .max(needed);
+                let size = usize::try_from(on_disk).map_or(target, |on_disk| on_disk.min(target));
+                if size < needed {
+                    return Err(SorterError::FileChanged(path));
+                }
                 file.seek(SeekFrom::Start(offset)).await?;
                 let mut bytes = vec![0; size];
                 file.read_exact(&mut bytes).await?;
@@ -198,10 +190,6 @@ impl<K: DeserializeOwned, V: DeserializeOwned> RunReader<K, V> {
         )
         .await?;
         self.io.work().read(bytes.len());
-        Ok(ReadChunk {
-            bytes,
-            consumed: 0,
-            _charge: charge,
-        })
+        Ok(OpenedRecords::new(bytes, charge))
     }
 }

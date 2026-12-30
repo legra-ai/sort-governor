@@ -11,6 +11,7 @@ mod output;
 mod replay;
 mod row;
 mod run;
+pub(crate) mod seal;
 mod session;
 mod work;
 

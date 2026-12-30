@@ -1,6 +1,5 @@
 //! Buffered run writer: frames are packed into one charged chunk per append.
 
-use std::io::SeekFrom;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -8,56 +7,33 @@ use async_fs_io::AsyncFile;
 use serde::Serialize;
 use tokio::sync::Semaphore;
 
-use crate::engine::budget::{
-    MemoryBudget,
-    MemoryCharge,
-};
+use super::record::PendingChunk;
+use super::spilled::RowFile;
+use crate::engine::budget::MemoryBudget;
 use crate::engine::codec;
 use crate::engine::operation::{
     IoScope,
     perform,
 };
 use crate::engine::row::RunRow;
+use crate::engine::seal::{
+    FileKind,
+    FileSeal,
+};
 use crate::error::SorterError;
 
 /// Frame header: u32 encoded length then u64 retained weight.
 pub(super) const FRAME_HEADER_BYTES: usize = 12;
 
-/// Leading u64 row count of every run file.
-const COUNT_BYTES: usize = 8;
-
-/// Pending frames awaiting one append, with the charge for its capacity.
-struct PendingChunk {
-    bytes: Vec<u8>,
-    _charge: MemoryCharge,
-}
-
-impl PendingChunk {
-    /// Encode one frame in place and return its length. `None` (chunk
-    /// unchanged) when it does not fit the remaining charged capacity.
-    fn append<T: Serialize>(&mut self, row: &T, weight: u64) -> Result<Option<usize>, SorterError> {
-        let start = self.bytes.len();
-        if self.bytes.capacity() - start < FRAME_HEADER_BYTES {
-            return Ok(None);
-        }
-        self.bytes.extend_from_slice(&[0; FRAME_HEADER_BYTES]);
-        let body = start + FRAME_HEADER_BYTES;
-        if !codec::encode_into(row, &mut self.bytes)? {
-            self.bytes.truncate(start);
-            return Ok(None);
-        }
-        let len = u32::try_from(self.bytes.len() - body)
-            .map_err(|error| SorterError::Encode(error.to_string()))?;
-        self.bytes[start..start + 4].copy_from_slice(&len.to_le_bytes());
-        self.bytes[start + 4..body].copy_from_slice(&weight.to_le_bytes());
-        Ok(Some(self.bytes.len() - start))
-    }
-}
-
 pub(crate) struct RunWriter {
     fds: Arc<Semaphore>,
     path: PathBuf,
-    count: u64,
+    seal: Arc<FileSeal>,
+    rows: u64,
+    records: u64,
+    /// Whether everything so far reached the file. After a failed or cancelled
+    /// write nobody knows what the file holds, so nothing may follow.
+    intact: bool,
     pending: Option<PendingChunk>,
     heaviest_frame: usize,
     budget: Arc<MemoryBudget>,
@@ -65,12 +41,15 @@ pub(crate) struct RunWriter {
 }
 
 impl RunWriter {
+    /// Create the file, after its key.
     pub(crate) async fn create(
         path: PathBuf,
+        kind: FileKind,
         fds: Arc<Semaphore>,
         budget: Arc<MemoryBudget>,
         io: Arc<IoScope>,
     ) -> Result<Self, SorterError> {
+        let seal = FileSeal::try_new(kind, &budget)?;
         let output = path.clone();
         perform(
             Arc::clone(&fds),
@@ -78,18 +57,18 @@ impl RunWriter {
             Arc::clone(&budget),
             output.capacity(),
             async move {
-                let mut file = AsyncFile::create(&output).await?;
-                file.write_all(&0u64.to_le_bytes()).await?;
-                file.flush().await?;
+                AsyncFile::create(&output).await?;
                 Ok(())
             },
         )
         .await?;
-        io.work().wrote(COUNT_BYTES);
         Ok(Self {
             fds,
             path,
-            count: 0,
+            seal,
+            rows: 0,
+            records: 0,
+            intact: true,
             pending: None,
             heaviest_frame: 0,
             budget,
@@ -108,14 +87,14 @@ impl RunWriter {
         let weight = u64::try_from(row.retained_bytes).map_err(|_| SorterError::RunLimit)?;
         for _ in 0..2 {
             if self.pending.is_none() {
-                self.pending = Some(self.open_chunk(FRAME_HEADER_BYTES + 1)?);
+                self.pending = Some(PendingChunk::try_new(&self.budget, FRAME_HEADER_BYTES + 1)?);
             }
             let chunk = self.pending.as_mut().expect("pending chunk");
             if let Some(frame) = chunk.append(row, weight)? {
                 self.appended(frame)?;
                 return Ok(());
             }
-            if chunk.bytes.is_empty() {
+            if chunk.is_empty() {
                 break;
             }
             self.flush().await?;
@@ -126,7 +105,7 @@ impl RunWriter {
             .checked_add(encoded)
             .ok_or(SorterError::RunLimit)?;
         self.pending = None;
-        let mut chunk = self.open_chunk(frame)?;
+        let mut chunk = PendingChunk::try_new(&self.budget, frame)?;
         let Some(frame) = chunk.append(row, weight)? else {
             return Err(SorterError::Encode(
                 "serialization changed between sizing and encoding".into(),
@@ -138,8 +117,17 @@ impl RunWriter {
 
     fn appended(&mut self, frame: usize) -> Result<(), SorterError> {
         self.heaviest_frame = self.heaviest_frame.max(frame);
-        self.count = self.count.checked_add(1).ok_or(SorterError::RunLimit)?;
+        self.rows = self.rows.checked_add(1).ok_or(SorterError::RunLimit)?;
+        let chunk = self.pending.as_mut().expect("the chunk of this frame");
+        if chunk.is_record_full() {
+            chunk.close_record(&self.seal, &mut self.records)?;
+        }
         Ok(())
+    }
+
+    /// The key of this file.
+    pub(crate) fn seal(&self) -> &Arc<FileSeal> {
+        &self.seal
     }
 
     /// Largest frame, header included, written to this run so far.
@@ -147,25 +135,19 @@ impl RunWriter {
         self.heaviest_frame
     }
 
-    fn open_chunk(&self, minimum: usize) -> Result<PendingChunk, SorterError> {
-        let capacity = self.budget.io_chunk_bytes(minimum);
-        let charge = self.budget.reserve(capacity)?;
-        let bytes = Vec::with_capacity(capacity);
-        assert_eq!(bytes.capacity(), capacity, "exact chunk reservation");
-        Ok(PendingChunk {
-            bytes,
-            _charge: charge,
-        })
-    }
-
     /// Append every queued frame in one descriptor-scoped operation.
     pub(crate) async fn flush(&mut self) -> Result<(), SorterError> {
-        let Some(chunk) = self.pending.take() else {
+        if !self.intact {
+            return Err(SorterError::SessionFailed);
+        }
+        let Some(mut chunk) = self.pending.take() else {
             return Ok(());
         };
+        self.intact = false;
+        chunk.close_record(&self.seal, &mut self.records)?;
+        let written = chunk.sealed().len();
         // bounded: Tokio's file buffer copies at most one chunk per write.
-        let copy = self.budget.reserve(chunk.bytes.len())?;
-        let written = chunk.bytes.len();
+        let copy = self.budget.reserve(written)?;
         let path = self.path.clone();
         perform(
             Arc::clone(&self.fds),
@@ -175,36 +157,21 @@ impl RunWriter {
             async move {
                 let _copy = copy;
                 let mut file = AsyncFile::open_append(&path).await?;
-                file.write_all(&chunk.bytes).await?;
+                file.write_all(chunk.sealed()).await?;
                 file.flush().await?;
                 drop(chunk);
                 Ok(())
             },
         )
         .await?;
+        self.intact = true;
         self.io.work().wrote(written);
         Ok(())
     }
 
-    pub(crate) async fn finish(mut self) -> Result<PathBuf, SorterError> {
+    /// Write what is left. Only the returned value can read the file.
+    pub(crate) async fn finish(mut self) -> Result<RowFile, SorterError> {
         self.flush().await?;
-        let path = self.path.clone();
-        let count = self.count;
-        self.io.work().wrote(COUNT_BYTES);
-        perform(
-            self.fds,
-            self.io,
-            Arc::clone(&self.budget),
-            path.capacity(),
-            async move {
-                let mut file = AsyncFile::open_write_at_end(&path).await?;
-                file.seek(SeekFrom::Start(0)).await?;
-                file.write_all(&count.to_le_bytes()).await?;
-                file.flush().await?;
-                Ok(())
-            },
-        )
-        .await?;
-        Ok(self.path)
+        Ok(RowFile::new(self.path, self.seal, self.rows, self.records))
     }
 }
