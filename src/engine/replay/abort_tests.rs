@@ -185,7 +185,7 @@ fn cancelled_seal_retains_awaited_cleanup_ownership() {
             .await
             .unwrap();
         let mut writer = ReplayWriter::<u32>::with_temp_dir(root.path(), 64 * 1024);
-        writer.append_with_size(7, 4).await.unwrap();
+        // Without rows, sealing still has to create the file.
         let path = writer.inner.as_ref().unwrap().dir.clone();
         let budget = Arc::clone(&writer.inner.as_ref().unwrap().budget);
         let (ready, started) = oneshot::channel();

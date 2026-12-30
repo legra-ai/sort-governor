@@ -246,6 +246,10 @@ whether that stays in memory, and gets its own errors back.
   `async-fs-io`; no blocking calls run on Tokio worker threads.
 - **Deterministic order.** Equal keys are emitted in run order; with dedup,
   the first row of each equal-key group survives.
+- **Encrypted files.** Temporary files that this crate writes are always
+  encrypted, with a random key for each file that is kept only in memory. A
+  program that supplies its own storage encrypts it itself. A file that was
+  changed gives `SorterError::FileChanged`, never a wrong row.
 - **Self-cleaning.** Scratch is armed before asynchronous directory creation,
   owned through output/replay lifetimes and removed on completion or drop.
   A cancelled caller leaves only its bounded, inherently non-cancellable OS

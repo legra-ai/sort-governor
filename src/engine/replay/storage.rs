@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::{
     Arc,
     Mutex,
+    OnceLock,
 };
 
 use tokio::sync::Semaphore;
@@ -17,12 +18,15 @@ use crate::engine::budget::{
 };
 use crate::engine::cleanup::AsyncCleanupGuard;
 use crate::engine::operation::IoScope;
+use crate::engine::seal::FileSeal;
 use crate::error::SorterError;
 use crate::service::SortLease;
 
 pub(super) struct ReplayInner {
     pub(super) dir: PathBuf,
     pub(super) path: PathBuf,
+    /// The key of the file, from before its first row on.
+    pub(super) seal: OnceLock<Arc<FileSeal>>,
     pub(super) fds: Arc<Semaphore>,
     pub(super) budget: Arc<MemoryBudget>,
     pub(super) scope: Arc<IoScope>,
@@ -43,6 +47,7 @@ impl ReplayInner {
         let scope = cleanup.scope();
         Arc::new(Self {
             path: dir.join("rows.rows"),
+            seal: OnceLock::new(),
             dir,
             fds,
             budget,

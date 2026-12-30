@@ -9,12 +9,14 @@ use std::sync::Arc;
 use tokio::sync::Semaphore;
 
 use super::{
+    RowFile,
     RunReader,
     RunWriter,
 };
 use crate::engine::budget::MemoryBudget;
 use crate::engine::operation::IoScope;
 use crate::engine::row::RunRow;
+use crate::engine::seal::FileKind;
 
 /// Rows written and read back by each test.
 const ROWS: u32 = 10_000;
@@ -22,7 +24,7 @@ const ROWS: u32 = 10_000;
 const PAYLOAD_BYTES: usize = 600;
 /// Session cap; leaves the full 1 MiB chunk ceiling available.
 const LIMIT_BYTES: u64 = 64 << 20;
-/// Fixed operations: create/open plus the final count rewrite.
+/// Fixed operations: creating the file and the last, short chunk.
 const FIXED_OPS: u64 = 2;
 
 struct Fixture {
@@ -49,9 +51,10 @@ impl Fixture {
         u64::try_from(self.budget.io_chunk_bytes(0) / 2).expect("chunk fits u64")
     }
 
-    async fn write(&self, io: &Arc<IoScope>) {
+    async fn write(&self, io: &Arc<IoScope>) -> RowFile {
         let mut writer = RunWriter::create(
             self.path.clone(),
+            FileKind::Run,
             Arc::clone(&self.fds),
             Arc::clone(&self.budget),
             Arc::clone(io),
@@ -64,7 +67,7 @@ impl Fixture {
                 .await
                 .expect("write row");
         }
-        writer.finish().await.expect("finish");
+        writer.finish().await.expect("finish")
     }
 }
 
@@ -88,16 +91,14 @@ async fn write_row_pays_one_operation_per_chunk() {
 #[tokio::test]
 async fn next_row_pays_one_operation_per_chunk() {
     let fixture = Fixture::new();
-    fixture.write(&Arc::new(IoScope::default())).await;
+    let file = fixture.write(&Arc::new(IoScope::default())).await;
     let io = Arc::new(IoScope::default());
     let mut reader: RunReader<u32, String> = RunReader::open(
-        &fixture.path,
+        file,
         Arc::clone(&fixture.fds),
         Arc::clone(&fixture.budget),
         Arc::clone(&io),
-    )
-    .await
-    .expect("open");
+    );
     let mut rows = 0u32;
     while let Some(row) = reader.next_row().await.expect("next row") {
         assert_eq!(row.key, rows);
@@ -113,3 +114,5 @@ async fn next_row_pays_one_operation_per_chunk() {
         stats.perform_ops
     );
 }
+
+mod changed;

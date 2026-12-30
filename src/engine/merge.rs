@@ -8,10 +8,7 @@
 //! bounded by `fan_in`; file merges also hold one output writer. No file stays
 //! open: each read opens its file and closes it again.
 
-use std::path::{
-    Path,
-    PathBuf,
-};
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -34,10 +31,12 @@ use crate::engine::budget::{
 };
 use crate::engine::row::RunRow;
 use crate::engine::run::{
+    RowFile,
     RunReader,
     RunWriter,
     SpilledRun,
 };
+use crate::engine::seal::FileKind;
 use crate::engine::work::OpenReader;
 use crate::error::SorterError;
 
@@ -66,18 +65,17 @@ where
 {
     /// Open a run and buffer its first row. Returns `None` for an empty run.
     async fn open(
-        path: &Path,
+        file: &RowFile,
         read_ahead: usize,
         resources: &RunResources,
     ) -> Result<Option<Self>, SorterError> {
         let open = OpenReader::new(&resources.io);
         let mut reader = RunReader::open(
-            path,
+            file.clone(),
             Arc::clone(&resources.fds),
             Arc::clone(&resources.memory),
             Arc::clone(&resources.io),
         )
-        .await?
         .with_read_ahead(read_ahead);
         match reader.next_row().await? {
             Some(head) => Ok(Some(Self {
@@ -158,7 +156,7 @@ where
         let read_ahead = resources.heads.read_ahead(&resources.memory, runs.len());
         for run in runs {
             if let Some(source) =
-                MergeSource::<K, V>::open(run.path(), read_ahead, resources).await?
+                MergeSource::<K, V>::open(run.file(), read_ahead, resources).await?
             {
                 state.sources.push(source);
                 state.enqueue(state.sources.len() - 1);
@@ -235,6 +233,7 @@ where
     let mut state = MergeState::<K, V>::open(runs, false, resources).await?;
     let mut writer = RunWriter::create(
         out,
+        FileKind::Run,
         Arc::clone(&resources.fds),
         Arc::clone(&resources.memory),
         Arc::clone(&resources.io),

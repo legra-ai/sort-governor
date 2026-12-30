@@ -11,9 +11,11 @@
 //! so equal keys keep their chronological order.
 
 use std::ops::Range;
-use std::path::PathBuf;
 
-use crate::engine::run::SpilledRun;
+use crate::engine::run::{
+    RowFile,
+    SpilledRun,
+};
 use crate::plan::SortPlan;
 
 /// Most runs the frontier retains; one more forces a carry.
@@ -78,17 +80,17 @@ impl SpillFrontier {
 
     /// The oldest retained run.
     #[cfg(test)]
-    pub(super) fn oldest(&self) -> Option<&PathBuf> {
+    pub(super) fn oldest(&self) -> Option<&std::path::Path> {
         self.runs.first().map(|entry| entry.run.path())
     }
 
     /// Append a freshly spilled run as the newest entry.
-    pub(super) fn push(&mut self, path: PathBuf) {
+    pub(super) fn push(&mut self, file: RowFile) {
         if self.runs.capacity() == 0 {
             self.runs.reserve_exact(MAX_FRONTIER_RUNS + 1);
         }
         self.runs.push(FrontierRun {
-            run: SpilledRun::spilled(path),
+            run: SpilledRun::spilled(file),
             level: 0,
         });
     }

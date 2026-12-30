@@ -1,5 +1,7 @@
 //! Failures the sort governor and its execution engine can surface.
 
+use std::path::PathBuf;
+
 /// An error raised while admitting, spilling, reading, or merging a sort.
 #[derive(Debug, thiserror::Error)]
 pub enum SorterError {
@@ -13,6 +15,13 @@ pub enum SorterError {
     /// A run row could not be decoded from a spill file.
     #[error("sort row decode failed: {0}")]
     Decode(String),
+    /// A temporary file no longer holds what the sorter wrote to it.
+    #[error("a temporary file of the sort was changed: {0}")]
+    FileChanged(PathBuf),
+    /// The operating system gave no random key for a temporary file, so the
+    /// file was not created.
+    #[error("no random key for a temporary file of the sort: {0}")]
+    NoRandomKey(String),
     /// The session has exhausted its checked 64-bit spill counter.
     #[error("sort exceeds the maximum number of spill runs")]
     RunLimit,

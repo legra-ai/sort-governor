@@ -10,7 +10,8 @@ use crate::error::SorterError;
 /// [`crate::ColumnScratch`] is the one that sessions use by default. A program
 /// that keeps other data beside its runs can account for both in one place with
 /// a storage of its own: it decides for every segment whether that stays in
-/// memory, and its errors reach the caller unchanged.
+/// memory, and its errors reach the caller unchanged. Such a storage gets the
+/// rows as plain bytes: if it writes them to files, it encrypts them itself.
 pub trait ColumnStorage: Send + Sync + Sized + 'static {
     /// A failure to keep or read rows. Malformed rows and lost tasks are
     /// reported as [`SorterError`].

@@ -17,3 +17,6 @@ mod tests;
 
 #[cfg(test)]
 mod abort_tests;
+
+#[cfg(test)]
+mod changed_tests;

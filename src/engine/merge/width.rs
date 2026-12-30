@@ -1,6 +1,7 @@
 //! How many runs one merge may open at once under the memory budget.
 
 use crate::engine::budget::MemoryBudget;
+use crate::engine::run::longest_record;
 
 /// Narrowest merge that still reduces the run count.
 const MIN_MERGE_WIDTH: usize = 2;
@@ -26,9 +27,9 @@ const SOURCES_HEADROOM_SHARE: u64 = 2;
 const READ_AHEAD_HEADROOM_SHARE: u64 = 4;
 
 /// Upper bound on what one open merge source keeps charged: its decoded head
-/// row plus a read chunk covering that head's frame. Every run a session
-/// writes, including merged runs, re-encodes rows the session admitted, so
-/// the session-wide maxima bound every source of every merge.
+/// row plus a read chunk covering the record with that head's frame. Every run
+/// a session writes, including merged runs, re-encodes rows the session
+/// admitted, so the session-wide maxima bound every source of every merge.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct HeadBound {
     row_bytes: usize,
@@ -46,9 +47,9 @@ impl HeadBound {
         self.frame_bytes = self.frame_bytes.max(frame_bytes);
     }
 
-    /// The head row with the longest frame or the smallest read-ahead.
+    /// The head row with the longest record or the smallest read-ahead.
     fn source_bytes(self) -> u64 {
-        let chunk = self.frame_bytes.max(MIN_READ_AHEAD_BYTES);
+        let chunk = longest_record(self.frame_bytes).max(MIN_READ_AHEAD_BYTES);
         u64::try_from(self.row_bytes.saturating_add(chunk)).unwrap_or(u64::MAX)
     }
 

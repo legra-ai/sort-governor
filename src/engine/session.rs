@@ -29,6 +29,10 @@ use crate::engine::merge::{
 use crate::engine::output::SortOutput;
 use crate::engine::row::RunRow;
 use crate::engine::run::RunWriter;
+use crate::engine::seal::{
+    FileKind,
+    ensure_private_dir,
+};
 use crate::error::SorterError;
 use crate::plan::SortPlan;
 
@@ -343,7 +347,7 @@ where
             Arc::clone(&self.budget),
             directory.capacity(),
             async move {
-                async_fs_io::ensure_dir(&directory).await?;
+                ensure_private_dir(&directory).await?;
                 Ok(())
             },
         )
@@ -351,6 +355,7 @@ where
         let path = self.dir.join(format!("run-{ordinal:020}.rows"));
         let mut writer = RunWriter::create(
             path,
+            FileKind::Run,
             Arc::clone(&self.fds),
             Arc::clone(&self.budget),
             self.cleanup.scope(),
