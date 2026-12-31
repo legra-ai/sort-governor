@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use async_fs_io::AsyncFile;
 use serde::Serialize;
-use tokio::sync::Semaphore;
 
 use super::record::PendingChunk;
 use super::spilled::RowFile;
+use crate::disk::Disk;
 use crate::engine::budget::MemoryBudget;
 use crate::engine::codec;
 use crate::engine::operation::{
@@ -26,7 +26,7 @@ use crate::error::SorterError;
 pub(super) const FRAME_HEADER_BYTES: usize = 12;
 
 pub(crate) struct RunWriter {
-    fds: Arc<Semaphore>,
+    fds: Arc<Disk>,
     path: PathBuf,
     seal: Arc<FileSeal>,
     rows: u64,
@@ -45,7 +45,7 @@ impl RunWriter {
     pub(crate) async fn create(
         path: PathBuf,
         kind: FileKind,
-        fds: Arc<Semaphore>,
+        fds: Arc<Disk>,
         budget: Arc<MemoryBudget>,
         io: Arc<IoScope>,
     ) -> Result<Self, SorterError> {
@@ -147,12 +147,14 @@ impl RunWriter {
         chunk.close_record(&self.seal, &mut self.records)?;
         let written = chunk.sealed().len();
         let path = self.path.clone();
+        let disk = Arc::clone(&self.fds);
         perform(
             Arc::clone(&self.fds),
             Arc::clone(&self.io),
             Arc::clone(&self.budget),
             path.capacity(),
             async move {
+                disk.check_room(&path, written).await?;
                 let mut file = AsyncFile::open_append(&path).await?;
                 file.write_all(chunk.sealed()).await?;
                 file.flush().await?;

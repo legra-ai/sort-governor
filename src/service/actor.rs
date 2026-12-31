@@ -11,12 +11,12 @@ use std::sync::atomic::{
 };
 
 use tokio::sync::{
-    Semaphore,
     mpsc,
     oneshot,
 };
 
 use crate::config::SorterConfig;
+use crate::disk::Disk;
 use crate::engine::budget::MemoryBudget;
 use crate::error::SorterError;
 use crate::plan::{
@@ -33,7 +33,7 @@ use crate::spec::SortSpec;
 /// The single sort governor for the process.
 pub(crate) struct SorterActor {
     config: SorterConfig,
-    fd_budget: Arc<Semaphore>,
+    fd_budget: Arc<Disk>,
     fd_total: u32,
     memory: Arc<MemoryBudget>,
     active: Arc<AtomicU32>,
@@ -56,8 +56,8 @@ impl SorterActor {
         let fd_total = fd_budget;
         Self {
             memory: MemoryBudget::governed(config.max_run_buffer_bytes(), Arc::clone(&pressure)),
+            fd_budget: Disk::new(fd_total as usize, config.disk_reserve()),
             config,
-            fd_budget: Arc::new(Semaphore::new(fd_total as usize)),
             fd_total,
             active: Arc::new(AtomicU32::new(0)),
             pressure,

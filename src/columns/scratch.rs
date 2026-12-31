@@ -16,16 +16,14 @@ use std::sync::{
 };
 
 use async_fs_io::AsyncFile;
-use tokio::sync::{
-    OnceCell,
-    Semaphore,
-};
+use tokio::sync::OnceCell;
 
 use crate::columns::storage::{
     ColumnSegment,
     ColumnStorage,
     ColumnWriter,
 };
+use crate::disk::Disk;
 use crate::engine::budget::{
     MemoryBudget,
     MemoryCharge,
@@ -55,7 +53,7 @@ use crate::error::SorterError;
 pub struct ColumnScratch {
     /// `None` keeps everything in memory.
     directory: Option<PathBuf>,
-    fds: Arc<Semaphore>,
+    fds: Arc<Disk>,
     memory: Arc<MemoryBudget>,
     io: Arc<IoScope>,
     files: AtomicU64,
@@ -85,7 +83,7 @@ impl ColumnScratch {
 
     pub(crate) fn new(
         directory: Option<PathBuf>,
-        fds: Arc<Semaphore>,
+        fds: Arc<Disk>,
         memory: Arc<MemoryBudget>,
         hold: Hold,
     ) -> Self {
@@ -215,7 +213,9 @@ impl ColumnWriter for ScratchWriter {
         let sealed = records.seal(&bytes)?;
         drop(bytes);
         let (path, start) = (Arc::clone(file), records.start);
+        let disk = Arc::clone(&scratch.fds);
         let write = async move {
+            disk.check_room(&path, sealed.len()).await?;
             let mut file = if start == 0 {
                 AsyncFile::create_new(&path).await?
             } else {

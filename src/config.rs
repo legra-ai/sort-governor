@@ -2,6 +2,8 @@
 //! constants (derived once from the file-descriptor rlimit); the live,
 //! moment-to-moment pressure lives in [`crate::SorterSnapshot`].
 
+use crate::disk::DiskReserve;
+
 /// Default in-memory ceiling: sorts estimated at or below this never spill
 /// when the budget has headroom.
 const DEFAULT_IN_MEMORY_CEILING_BYTES: u64 = 8 * 1024 * 1024;
@@ -27,6 +29,7 @@ pub struct SorterConfig {
     fd_safety_margin: u32,
     min_run_buffer_bytes: u64,
     max_run_buffer_bytes: u64,
+    disk_reserve: DiskReserve,
 }
 
 impl Default for SorterConfig {
@@ -37,6 +40,7 @@ impl Default for SorterConfig {
             fd_safety_margin: DEFAULT_FD_SAFETY_MARGIN,
             min_run_buffer_bytes: DEFAULT_MIN_RUN_BUFFER_BYTES,
             max_run_buffer_bytes: DEFAULT_MAX_RUN_BUFFER_BYTES,
+            disk_reserve: DiskReserve::NONE,
         }
     }
 }
@@ -57,6 +61,23 @@ impl SorterConfig {
             max_fan_in,
             ..Self::default()
         }
+    }
+
+    /// Leave this much room on the filesystem of the temporary files. A write
+    /// that would leave less gives [`SorterError::DiskReserve`]. The default
+    /// is [`DiskReserve::NONE`].
+    ///
+    /// [`SorterError::DiskReserve`]: crate::SorterError::DiskReserve
+    #[must_use]
+    pub fn with_disk_reserve(mut self, reserve: DiskReserve) -> Self {
+        self.disk_reserve = reserve;
+        self
+    }
+
+    /// Room that temporary files leave on their filesystem.
+    #[must_use]
+    pub fn disk_reserve(&self) -> DiskReserve {
+        self.disk_reserve
     }
 
     /// In-memory ceiling in bytes.

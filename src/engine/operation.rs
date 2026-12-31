@@ -11,11 +11,9 @@ use std::sync::atomic::{
     Ordering,
 };
 
-use tokio::sync::{
-    Notify,
-    Semaphore,
-};
+use tokio::sync::Notify;
 
+use crate::disk::Disk;
 use crate::engine::budget::MemoryBudget;
 use crate::engine::work::WorkCounters;
 use crate::error::SorterError;
@@ -61,7 +59,7 @@ impl Drop for IoGuard {
 }
 
 pub(crate) async fn perform<T, F>(
-    fds: Arc<Semaphore>,
+    fds: Arc<Disk>,
     scope: Arc<IoScope>,
     memory: Arc<MemoryBudget>,
     path_bytes: usize,
@@ -94,7 +92,7 @@ where
 /// Run cleanup from its already-held metadata escrow, even when live
 /// headroom is zero. File ownership still follows the same operation scope.
 pub(crate) async fn perform_reserved<T, F>(
-    fds: Arc<Semaphore>,
+    fds: Arc<Disk>,
     scope: Arc<IoScope>,
     operation: F,
 ) -> Result<T, SorterError>
@@ -104,7 +102,7 @@ where
 {
     scope.work().perform_op();
     let guard = scope.start();
-    let permit = fds.acquire_owned().await.map_err(|_| SorterError::Gone)?;
+    let permit = fds.open_file().await?;
     // bounded: one owned filesystem job per actual descriptor permit.
     tokio::spawn(async move {
         let result = operation.await;
@@ -121,10 +119,11 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::*;
+    use crate::disk::DiskReserve;
 
     #[tokio::test]
     async fn cancelled_caller_keeps_operation_reservations_until_the_os_job_finishes() {
-        let fds = Arc::new(Semaphore::new(1));
+        let fds = Disk::new(1, DiskReserve::NONE);
         let scope = Arc::new(IoScope::default());
         let memory = MemoryBudget::new(16384);
         let (started, ready) = oneshot::channel();

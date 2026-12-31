@@ -3,8 +3,6 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use tokio::sync::Semaphore;
-
 use crate::columns::merge::Merge;
 use crate::columns::row::ColumnRow;
 use crate::columns::rules::{
@@ -19,6 +17,10 @@ use crate::columns::scratch::{
 };
 use crate::columns::storage::ColumnStorage;
 use crate::columns::tasks::Tasks;
+use crate::disk::{
+    Disk,
+    DiskReserve,
+};
 use crate::engine::budget::MemoryBudget;
 use crate::error::SorterError;
 use crate::plan::SortPlan;
@@ -68,7 +70,7 @@ impl<R: ColumnRow<N>, const N: usize> ColumnSession<R, N> {
     #[must_use]
     pub fn with_temp_dir(plan: SortPlan, root: &Path, memory: u64) -> Self {
         let directory = root.join(format!("sort-{}", uuid::Uuid::new_v4()));
-        let fds = Arc::new(Semaphore::new(LOCAL_FILES));
+        let fds = Disk::new(LOCAL_FILES, DiskReserve::NONE);
         Self::governed(
             plan,
             &directory,
@@ -81,7 +83,7 @@ impl<R: ColumnRow<N>, const N: usize> ColumnSession<R, N> {
     pub(crate) fn governed(
         plan: SortPlan,
         directory: &Path,
-        fds: Arc<Semaphore>,
+        fds: Arc<Disk>,
         memory: Arc<MemoryBudget>,
         hold: Hold,
     ) -> Self {

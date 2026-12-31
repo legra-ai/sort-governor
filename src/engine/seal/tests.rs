@@ -3,12 +3,11 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use tokio::sync::Semaphore;
-
 use super::{
     FileKind,
     FileSeal,
 };
+use crate::disk::Disk;
 use crate::engine::budget::MemoryBudget;
 use crate::error::SorterError;
 
@@ -23,14 +22,14 @@ fn key(kind: FileKind) -> Result<Arc<FileSeal>, SorterError> {
 
 /// Poll `operation` once, so that its file operation starts, then drop it.
 /// Returns when the file operation, which nobody can stop, has ended.
-pub(crate) async fn cancel<T>(operation: impl Future<Output = T>, fds: &Semaphore) {
+pub(crate) async fn cancel<T>(operation: impl Future<Output = T>, fds: &Disk) {
     tokio::select! {
         biased;
         _ = operation => panic!("ended before it was cancelled"),
         () = std::future::ready(()) => {}
     }
     // Every test here has two permits; the running operation holds one.
-    drop(fds.acquire_many(2).await.unwrap());
+    drop(fds.permits().acquire_many(2).await.unwrap());
 }
 
 const ROW: &[u8] = b"a row that nobody may read";

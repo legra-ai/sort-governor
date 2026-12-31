@@ -30,7 +30,7 @@ work-stats = []
 
 [dependencies]
 aes-gcm = { version = "0.11", default-features = false, features = ["aes", "zeroize"] }
-async-fs-io = "0.2"
+async-fs-io = "0.2.29"
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 getrandom = "0.4"
 rmp-serde = "1.3"

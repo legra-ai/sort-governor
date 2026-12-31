@@ -6,6 +6,7 @@ use std::sync::atomic::{
     Ordering,
 };
 
+use crate::disk::Disk;
 use crate::engine::merge::HeadBound;
 use crate::error::SorterError;
 use crate::service::MemoryPressure;
@@ -254,7 +255,7 @@ impl Drop for MemoryCharge {
 
 /// Shared descriptor and memory accounting passed through merge operations.
 pub(crate) struct RunResources {
-    pub(crate) fds: Arc<tokio::sync::Semaphore>,
+    pub(crate) fds: Arc<Disk>,
     pub(crate) memory: Arc<MemoryBudget>,
     pub(crate) io: Arc<crate::engine::operation::IoScope>,
     /// What one open source of any merge holds at most.
@@ -262,7 +263,7 @@ pub(crate) struct RunResources {
 }
 impl RunResources {
     pub(crate) fn new(
-        fds: Arc<tokio::sync::Semaphore>,
+        fds: Arc<Disk>,
         memory: Arc<MemoryBudget>,
         io: Arc<crate::engine::operation::IoScope>,
         heads: HeadBound,

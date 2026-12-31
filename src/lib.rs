@@ -2,6 +2,7 @@
 
 mod columns;
 mod config;
+mod disk;
 mod engine;
 mod error;
 mod plan;
@@ -21,6 +22,7 @@ pub use columns::{
     ColumnWriter,
 };
 pub use config::SorterConfig;
+pub use disk::DiskReserve;
 #[cfg(any(test, feature = "work-stats"))]
 #[doc(hidden)]
 pub use engine::WorkStats;

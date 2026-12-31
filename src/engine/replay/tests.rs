@@ -201,7 +201,7 @@ fn deferred_directory_cleanup_obeys_the_same_descriptor_budget() {
         let replay = writer.seal().await.unwrap();
         let directory = replay.inner.path.parent().unwrap().to_path_buf();
         let budget = std::sync::Arc::clone(&replay.inner.budget);
-        let reserved = std::sync::Arc::clone(&replay.inner.fds)
+        let reserved = std::sync::Arc::clone(replay.inner.fds.permits())
             .acquire_many_owned(2)
             .await
             .unwrap();

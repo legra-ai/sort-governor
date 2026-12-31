@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use async_fs_io::AsyncFile;
 use serde::de::DeserializeOwned;
-use tokio::sync::Semaphore;
 
 use super::record::{
     Decrypted,
@@ -14,6 +13,7 @@ use super::record::{
 };
 use super::spilled::RowFile;
 use super::writer::FRAME_HEADER_BYTES;
+use crate::disk::Disk;
 use crate::engine::budget::{
     LEAST_IO_CHUNK_BYTES,
     MemoryBudget,
@@ -27,7 +27,7 @@ use crate::engine::row::RunRow;
 use crate::error::SorterError;
 
 pub(crate) struct RunReader<K, V> {
-    fds: Arc<Semaphore>,
+    fds: Arc<Disk>,
     file: RowFile,
     /// Where record `record` starts, the first that was not read.
     offset: u64,
@@ -46,7 +46,7 @@ impl<K: DeserializeOwned, V: DeserializeOwned> RunReader<K, V> {
     /// Read `file` from its start. Opening does no I/O.
     pub(crate) fn open(
         file: RowFile,
-        fds: Arc<Semaphore>,
+        fds: Arc<Disk>,
         budget: Arc<MemoryBudget>,
         io: Arc<IoScope>,
     ) -> Self {
