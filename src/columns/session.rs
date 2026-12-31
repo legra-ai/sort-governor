@@ -80,6 +80,22 @@ impl<R: ColumnRow<N>, const N: usize> ColumnSession<R, N> {
         )
     }
 
+    /// Leave room on the disk that the sort writes to, as
+    /// [`crate::SorterConfig::with_disk_reserve`] does for the sorts of a
+    /// governor. The default is [`DiskReserve::NONE`].
+    ///
+    /// # Panics
+    /// Panics for a process-governed session, which keeps the reserve of its
+    /// governor, or if the session has rows or was forked already.
+    #[must_use]
+    pub fn with_disk_reserve(mut self, reserve: DiskReserve) -> Self {
+        self.assert_empty();
+        Arc::get_mut(&mut self.rules.storage)
+            .expect("the disk reserve is configured before the session is forked")
+            .set_disk_reserve(reserve);
+        self
+    }
+
     pub(crate) fn governed(
         plan: SortPlan,
         directory: &Path,

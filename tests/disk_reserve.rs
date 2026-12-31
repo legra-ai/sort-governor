@@ -3,7 +3,11 @@
 use std::sync::Arc;
 
 use sort_governor::{
+    ColumnSession,
     DiskReserve,
+    ReplayWriter,
+    SortPlan,
+    SortSession,
     SortSpec,
     SorterConfig,
     SorterError,
@@ -144,4 +148,83 @@ async fn a_program_can_ask_before_it_writes_files_of_its_own() {
             ..
         })
     ));
+}
+
+/// Spills after a few rows, and merges two files at a time.
+const SMALL: SortPlan = SortPlan::External {
+    run_buffer_bytes: 4096,
+    max_fan_in: 2,
+};
+
+/// Whether each kind of sort that has no governor was refused with `reserve`.
+async fn without_a_governor(
+    reserve: DiskReserve,
+    scratch: &tempfile::TempDir,
+) -> [Result<(), SorterError>; 3] {
+    let mut session = SortSession::<u64, [u64; 16]>::with_temp_dir(SMALL, scratch.path(), false)
+        .with_memory_limit_bytes(4 << 20)
+        .with_disk_reserve(reserve);
+    let mut rows = Ok(());
+    for key in 0..1_000 {
+        rows = session.push(key, [key; 16]).await;
+        if rows.is_err() {
+            break;
+        }
+    }
+    if rows.is_ok() {
+        rows = match session.finish().await {
+            Ok(mut output) => output.close().await,
+            Err(error) => Err(error),
+        };
+    }
+    session.abort().await.unwrap();
+
+    let mut writer =
+        ReplayWriter::<u64>::with_temp_dir(scratch.path(), 1 << 20).with_disk_reserve(reserve);
+    let replay = writer.append_with_size(1, 8).await;
+    writer.abort().await.unwrap();
+
+    let mut session = ColumnSession::<[u64; 3], 3>::with_temp_dir(SMALL, scratch.path(), 64 << 20)
+        .with_disk_reserve(reserve);
+    let table: Vec<[u64; 3]> = (0..100_000).map(|row| [row % 7, row, row]).collect();
+    let columns = match session.extend(&table).await {
+        Ok(()) => session.finish().await.map(drop),
+        Err(error) => Err(error),
+    };
+    [rows, replay, columns]
+}
+
+#[tokio::test]
+async fn sorts_without_a_governor_have_a_reserve_of_their_own() {
+    let scratch = tempfile::tempdir().unwrap();
+    for result in without_a_governor(EVERYTHING, &scratch).await {
+        assert_refused(&result);
+    }
+    for reserve in [LITTLE, DiskReserve::NONE] {
+        for result in without_a_governor(reserve, &scratch).await {
+            result.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+#[should_panic(expected = "keeps the disk reserve of its governor")]
+async fn a_governed_sort_keeps_the_reserve_of_its_governor() {
+    let scratch = tempfile::tempdir().unwrap();
+    let lease = sorter(EVERYTHING, &scratch)
+        .submit(SortSpec::new(0, 0))
+        .await
+        .unwrap();
+    let _ = lease
+        .into_session::<u64, u64>(false)
+        .with_disk_reserve(DiskReserve::NONE);
+}
+
+#[tokio::test]
+#[should_panic(expected = "before the first row or cursor")]
+async fn a_replay_that_is_being_read_keeps_its_reserve() {
+    let scratch = tempfile::tempdir().unwrap();
+    let writer = ReplayWriter::<u64>::with_temp_dir(scratch.path(), 1 << 20);
+    let _cursor = writer.prefix_cursor().unwrap();
+    let _ = writer.with_disk_reserve(LITTLE);
 }

@@ -73,6 +73,27 @@ impl<V: Serialize + DeserializeOwned + Send + 'static> ReplayWriter<V> {
         )
     }
 
+    /// Leave room on the disk that the rows are written to, as
+    /// [`crate::SorterConfig::with_disk_reserve`] does for the writers of a
+    /// governor. The default is [`DiskReserve::NONE`].
+    ///
+    /// # Panics
+    /// Panics for a process-governed writer, which keeps the reserve of its
+    /// governor, or after its first row or cursor.
+    #[must_use]
+    pub fn with_disk_reserve(mut self, reserve: DiskReserve) -> Self {
+        let inner = self.inner.as_mut().and_then(Arc::get_mut);
+        let inner = inner
+            .filter(|_| self.writer.is_none())
+            .expect("the disk reserve is configured before the first row or cursor");
+        assert!(
+            !inner.budget.is_governed(),
+            "a process-governed writer keeps the disk reserve of its governor"
+        );
+        inner.set_disk(inner.fds.with_reserve(reserve));
+        self
+    }
+
     /// Read complete committed prefixes without sealing or pulling more input.
     /// Cursor construction performs no I/O and allocates no row buffers.
     ///
