@@ -8,10 +8,9 @@ use std::sync::{
     OnceLock,
 };
 
-use tokio::sync::Semaphore;
-
 use super::cursor::ReplayCursor;
 use super::publication::Publication;
+use crate::disk::Disk;
 use crate::engine::budget::{
     MemoryBudget,
     MemoryCharge,
@@ -27,7 +26,7 @@ pub(super) struct ReplayInner {
     pub(super) path: PathBuf,
     /// The key of the file, from before its first row on.
     pub(super) seal: OnceLock<Arc<FileSeal>>,
-    pub(super) fds: Arc<Semaphore>,
+    pub(super) fds: Arc<Disk>,
     pub(super) budget: Arc<MemoryBudget>,
     pub(super) scope: Arc<IoScope>,
     pub(super) publication: Arc<Publication>,
@@ -38,7 +37,7 @@ pub(super) struct ReplayInner {
 impl ReplayInner {
     pub(super) fn new(
         dir: PathBuf,
-        fds: Arc<Semaphore>,
+        fds: Arc<Disk>,
         budget: Arc<MemoryBudget>,
         lease: Option<SortLease>,
     ) -> Arc<Self> {

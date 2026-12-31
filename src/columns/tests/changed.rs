@@ -6,8 +6,6 @@ use std::path::{
 };
 use std::sync::Arc;
 
-use tokio::sync::Semaphore;
-
 use crate::SorterError;
 use crate::columns::ColumnScratch;
 use crate::columns::scratch::{
@@ -19,6 +17,10 @@ use crate::columns::storage::{
     ColumnStorage,
     ColumnWriter,
 };
+use crate::disk::{
+    Disk,
+    DiskReserve,
+};
 use crate::engine::budget::MemoryBudget;
 use crate::engine::seal::tests::{
     NO_RANDOM,
@@ -26,10 +28,10 @@ use crate::engine::seal::tests::{
 };
 
 fn scratch(root: &Path) -> Arc<ColumnScratch> {
-    scratch_with(root, Arc::new(Semaphore::new(2)))
+    scratch_with(root, Disk::new(2, DiskReserve::NONE))
 }
 
-fn scratch_with(root: &Path, fds: Arc<Semaphore>) -> Arc<ColumnScratch> {
+fn scratch_with(root: &Path, fds: Arc<Disk>) -> Arc<ColumnScratch> {
     let (directory, memory) = (Some(root.join("sort")), MemoryBudget::new(1 << 20));
     Arc::new(ColumnScratch::new(directory, fds, memory, Hold::new(())))
 }
@@ -108,7 +110,7 @@ async fn a_writer_stops_after_a_failed_write() {
 #[tokio::test]
 async fn a_writer_stops_after_a_cancelled_write() {
     let root = tempfile::tempdir().unwrap();
-    let fds = Arc::new(Semaphore::new(2));
+    let fds = Disk::new(2, DiskReserve::NONE);
     let mut writer = scratch_with(root.path(), Arc::clone(&fds)).writer();
     let segment = writer.write(text(10)).await.unwrap();
     let before = std::fs::read(file(root.path())).unwrap();

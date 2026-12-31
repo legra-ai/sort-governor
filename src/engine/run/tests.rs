@@ -6,12 +6,14 @@
 
 use std::sync::Arc;
 
-use tokio::sync::Semaphore;
-
 use super::{
     RowFile,
     RunReader,
     RunWriter,
+};
+use crate::disk::{
+    Disk,
+    DiskReserve,
 };
 use crate::engine::budget::MemoryBudget;
 use crate::engine::operation::IoScope;
@@ -30,7 +32,7 @@ const FIXED_OPS: u64 = 2;
 struct Fixture {
     _dir: tempfile::TempDir,
     path: std::path::PathBuf,
-    fds: Arc<Semaphore>,
+    fds: Arc<Disk>,
     budget: Arc<MemoryBudget>,
 }
 
@@ -40,7 +42,7 @@ impl Fixture {
         Self {
             path: dir.path().join("run.rows"),
             _dir: dir,
-            fds: Arc::new(Semaphore::new(2)),
+            fds: Disk::new(2, DiskReserve::NONE),
             budget: MemoryBudget::new(LIMIT_BYTES),
         }
     }

@@ -10,8 +10,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use tokio::sync::Semaphore;
-
+use crate::disk::Disk;
 use crate::engine::budget::MemoryCharge;
 use crate::engine::operation::{
     IoScope,
@@ -25,7 +24,7 @@ pub(crate) struct AsyncCleanupGuard {
     dir: Option<PathBuf>,
     scope: Arc<IoScope>,
     reservation: Option<Arc<MemoryCharge>>,
-    fds: Option<Arc<Semaphore>>,
+    fds: Option<Arc<Disk>>,
 }
 
 impl AsyncCleanupGuard {
@@ -34,7 +33,7 @@ impl AsyncCleanupGuard {
         Self::default()
     }
 
-    pub(crate) fn set_fd_budget(&mut self, fds: Arc<Semaphore>) {
+    pub(crate) fn set_fd_budget(&mut self, fds: Arc<Disk>) {
         assert!(
             self.dir.is_none(),
             "descriptor budget is assigned before scratch creation"

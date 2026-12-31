@@ -12,13 +12,13 @@ use std::sync::atomic::{
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio::sync::Semaphore;
 
 use crate::columns::{
     ColumnRow,
     ColumnSession,
     Hold,
 };
+use crate::disk::Disk;
 use crate::engine::budget::MemoryBudget;
 use crate::engine::{
     ReplayWriter,
@@ -47,7 +47,7 @@ impl Drop for ActiveGuard {
 pub struct SortLease {
     plan: SortPlan,
     scratch_dir: PathBuf,
-    fds: Arc<Semaphore>,
+    fds: Arc<Disk>,
     memory: Arc<MemoryBudget>,
     _active: Option<ActiveGuard>,
 }
@@ -57,7 +57,7 @@ impl SortLease {
     pub(crate) fn in_memory(
         plan: SortPlan,
         scratch_dir: PathBuf,
-        fds: Arc<Semaphore>,
+        fds: Arc<Disk>,
         memory: Arc<MemoryBudget>,
     ) -> Self {
         Self {
@@ -73,7 +73,7 @@ impl SortLease {
     pub(crate) fn external(
         plan: SortPlan,
         scratch_dir: PathBuf,
-        fds: Arc<Semaphore>,
+        fds: Arc<Disk>,
         memory: Arc<MemoryBudget>,
         active: Arc<AtomicU32>,
     ) -> Self {

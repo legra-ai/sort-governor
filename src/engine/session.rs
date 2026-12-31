@@ -13,8 +13,11 @@ use frontier::SpillFrontier;
 use futures_util::stream;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio::sync::Semaphore;
 
+use crate::disk::{
+    Disk,
+    DiskReserve,
+};
 use crate::engine::budget::{
     MemoryBudget,
     MemoryCharge,
@@ -48,7 +51,7 @@ mod abort_tests;
 /// An in-progress sort. Generic over the ordering key `K` and payload `V`.
 pub struct SortSession<K, V> {
     plan: SortPlan,
-    fds: Arc<Semaphore>,
+    fds: Arc<Disk>,
     budget: Arc<MemoryBudget>,
     buffer_charge: Option<MemoryCharge>,
     metadata_reserved: bool,
@@ -79,10 +82,13 @@ where
     /// the first spill, so a purely in-memory sort never touches disk.
     #[must_use]
     pub fn new(plan: SortPlan, dir: PathBuf, dedup: bool) -> Self {
-        let fds = Arc::new(Semaphore::new(match plan {
-            SortPlan::InMemory => 2,
-            SortPlan::External { max_fan_in, .. } => max_fan_in.max(2) as usize,
-        }));
+        let fds = Disk::new(
+            match plan {
+                SortPlan::InMemory => 2,
+                SortPlan::External { max_fan_in, .. } => max_fan_in.max(2) as usize,
+            },
+            DiskReserve::NONE,
+        );
         let mut cleanup = AsyncCleanupGuard::disarmed();
         cleanup.set_fd_budget(Arc::clone(&fds));
         Self {
@@ -123,7 +129,7 @@ where
         self
     }
 
-    pub(crate) fn with_fd_budget(mut self, fds: Arc<Semaphore>) -> Self {
+    pub(crate) fn with_fd_budget(mut self, fds: Arc<Disk>) -> Self {
         self.cleanup.set_fd_budget(Arc::clone(&fds));
         self.fds = fds;
         self

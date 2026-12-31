@@ -9,12 +9,15 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio::sync::Semaphore;
 
 use super::cursor::ReplayCursor;
 use super::storage::{
     Replay,
     ReplayInner,
+};
+use crate::disk::{
+    Disk,
+    DiskReserve,
 };
 use crate::engine::budget::MemoryBudget;
 use crate::engine::operation::perform;
@@ -46,7 +49,7 @@ impl<V> Drop for ReplayWriter<V> {
 impl<V: Serialize + DeserializeOwned + Send + 'static> ReplayWriter<V> {
     pub(crate) fn new(
         dir: PathBuf,
-        fds: Arc<Semaphore>,
+        fds: Arc<Disk>,
         budget: Arc<MemoryBudget>,
         lease: Option<SortLease>,
     ) -> Self {
@@ -64,7 +67,7 @@ impl<V: Serialize + DeserializeOwned + Send + 'static> ReplayWriter<V> {
     pub fn with_temp_dir(root: &Path, max_memory_bytes: u64) -> Self {
         Self::new(
             root.join(format!("replay-{}", uuid::Uuid::new_v4())),
-            Arc::new(Semaphore::new(2)),
+            Disk::new(2, DiskReserve::NONE),
             MemoryBudget::new(max_memory_bytes),
             None,
         )

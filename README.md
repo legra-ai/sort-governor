@@ -88,7 +88,7 @@ async fn main() -> Result<(), SorterError> {
 | Type              | Role                                                                                                   |
 | ----------------- | ------------------------------------------------------------------------------------------------------ |
 | `SortSpec`        | The caller's estimate: rows, bytes, dedup, label. The planner never sees the rows themselves.          |
-| `SorterConfig`    | Planner caps: in-memory threshold, maximum head fan-in and run-buffer sizes.    |
+| `SorterConfig`    | Planner caps: in-memory threshold, maximum head fan-in and run-buffer sizes. Also the disk reserve.    |
 | `MemoryPressure`  | Live memory readings (effective target, resident bytes). Implement it over your memory governor.       |
 | `SorterSnapshot`  | One point-in-time view of memory *and* descriptor pressure — the input the planner reconciles.         |
 | `SortPlanner`     | Pure and stateless: `(spec, snapshot, config) → SortPlan`. Exhaustively unit-testable.                 |
@@ -144,6 +144,16 @@ If the budget hasn't got that part now, `submit` returns
 `SorterError::MemoryBudget` before any work, and the caller can try again
 later. `with_largest_run_buffer(bytes)` limits what one sort takes when memory
 is free.
+
+### Room left on the disk
+
+`SorterConfig::with_disk_reserve(DiskReserve::new(bytes, percent))` keeps the
+larger of both free on the filesystem of the temporary files. Before each write
+the sorter reads how much is really free, so the reserve also holds when another
+program fills the disk. A write that would use it gives
+`SorterError::DiskReserve`, with the three numbers, instead of a full disk. The
+default is no reserve. `DiskReserve::check` asks the same question for files
+that a program writes itself, or for a program that wants to stop in time.
 
 ### Awaited sort cleanup
 

@@ -36,6 +36,18 @@ pub enum SorterError {
         /// Unreserved bytes remaining in the shared budget.
         available: u64,
     },
+    /// Writing would leave less room on the filesystem than the reserve.
+    #[error(
+        "too little free disk space for a temporary file: {requested} bytes to write, {available} free, {reserve} to be left free"
+    )]
+    DiskReserve {
+        /// Bytes to write.
+        requested: u64,
+        /// Bytes that were free on the filesystem.
+        available: u64,
+        /// Bytes that have to stay free.
+        reserve: u64,
+    },
     /// A replay publisher failed, was cancelled, or dropped before sealing.
     #[error("replay source failed or was dropped before sealing")]
     ReplaySourceFailed,
