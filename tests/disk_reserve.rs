@@ -107,6 +107,26 @@ async fn a_column_sort_stops_before_it_uses_the_reserve() {
 }
 
 #[tokio::test]
+async fn a_caller_can_ask_before_the_sort() {
+    let scratch = tempfile::tempdir().unwrap();
+    let sorter = |reserve| {
+        SorterHandle::spawn(
+            SorterConfig::default().with_disk_reserve(reserve),
+            4,
+            Arc::new(StaticPressure::new(4 << 20, 0)),
+            scratch.path().join("not").join("created"),
+        )
+    };
+    sorter(LITTLE).check_disk_room(4096).await.unwrap();
+    assert_refused(&sorter(EVERYTHING).check_disk_room(0).await);
+    sorter(DiskReserve::NONE)
+        .check_disk_room(u64::MAX)
+        .await
+        .unwrap();
+    assert_empty(&scratch);
+}
+
+#[tokio::test]
 async fn a_program_can_ask_before_it_writes_files_of_its_own() {
     let scratch = tempfile::tempdir().unwrap();
     LITTLE.check(scratch.path(), 4096).await.unwrap();
