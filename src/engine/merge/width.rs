@@ -1,6 +1,9 @@
 //! How many runs one merge may open at once under the memory budget.
 
-use crate::engine::budget::MemoryBudget;
+use crate::engine::budget::{
+    LEAST_IO_CHUNK_BYTES,
+    MemoryBudget,
+};
 use crate::engine::run::longest_record;
 
 /// Narrowest merge that still reduces the run count.
@@ -10,7 +13,7 @@ const MIN_MERGE_WIDTH: usize = 2;
 /// of the sort is. Each read opens the file, so a source without this room
 /// would open it twice for every short row: for its length and for the row.
 /// Larger values make merges narrower in pools of a few MiB.
-const MIN_READ_AHEAD_BYTES: usize = 16 * 1024;
+const MIN_READ_AHEAD_BYTES: usize = LEAST_IO_CHUNK_BYTES;
 
 /// Most bytes that the sources of one merge hold together, unless their
 /// longest rows and smallest reads alone take more. A merge keeps them while
@@ -56,8 +59,11 @@ impl HeadBound {
     /// Widest merge of up to `wanted` runs whose open sources fit half the
     /// current headroom, each with a read-ahead of [`MIN_READ_AHEAD_BYTES`].
     /// Never below two, the narrowest merge that makes progress.
+    ///
+    /// A merge keeps its width to the end. A sort with guaranteed memory
+    /// therefore counts only on its own part, and not on what it can borrow.
     pub(crate) fn merge_width(self, budget: &MemoryBudget, wanted: usize) -> usize {
-        let admitted = budget.headroom() / SOURCES_HEADROOM_SHARE;
+        let admitted = budget.lasting_headroom() / SOURCES_HEADROOM_SHARE;
         let fits = usize::try_from(admitted / self.source_bytes()).unwrap_or(usize::MAX);
         fits.min(wanted).max(MIN_MERGE_WIDTH)
     }

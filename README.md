@@ -130,6 +130,21 @@ headroom than its own retained bytes. Full local runs are released eagerly;
 this does not guarantee admission when another buffer, live pressure, merge
 heads or codec working space exhausts the shared cap.
 
+### Guaranteed memory
+
+Without a guarantee, a sort fails with `SorterError::MemoryBudget` when the
+others leave no memory for its next step. For work that must finish,
+`SortSpec::with_guaranteed_memory(bytes)` sets a part of the shared budget aside
+for one sort, from admission until its session and its output are gone. That
+sort borrows what is free, so it is as fast as any other while there is room.
+When there is none, it writes what it holds to a file and goes on with its own
+part. 2 MiB is enough for rows of up to 8 KiB.
+
+If the budget hasn't got that part now, `submit` returns
+`SorterError::MemoryBudget` before any work, and the caller can try again
+later. `with_largest_run_buffer(bytes)` limits what one sort takes when memory
+is free.
+
 ### Awaited sort cleanup
 
 `session.finish().await` borrows the session. A failed or cancelled finish

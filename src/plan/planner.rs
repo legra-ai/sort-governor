@@ -72,7 +72,8 @@ impl SortPlanner {
             .max(cfg.min_run_buffer_bytes());
         let buffer = target
             .clamp(cfg.min_run_buffer_bytes(), cfg.max_run_buffer_bytes())
-            .min(mem_cap);
+            .min(mem_cap)
+            .min(spec.largest_run_buffer_bytes().unwrap_or(u64::MAX));
         usize::try_from(buffer).unwrap_or(usize::MAX)
     }
 

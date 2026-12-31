@@ -146,8 +146,6 @@ impl RunWriter {
         self.intact = false;
         chunk.close_record(&self.seal, &mut self.records)?;
         let written = chunk.sealed().len();
-        // bounded: Tokio's file buffer copies at most one chunk per write.
-        let copy = self.budget.reserve(written)?;
         let path = self.path.clone();
         perform(
             Arc::clone(&self.fds),
@@ -155,7 +153,6 @@ impl RunWriter {
             Arc::clone(&self.budget),
             path.capacity(),
             async move {
-                let _copy = copy;
                 let mut file = AsyncFile::open_append(&path).await?;
                 file.write_all(chunk.sealed()).await?;
                 file.flush().await?;
