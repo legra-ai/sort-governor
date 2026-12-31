@@ -76,7 +76,8 @@ impl DiskReserve {
     }
 }
 
-/// The disk as all sorts of one governor share it.
+/// The disk as all sorts of one governor share it, or one sort without a
+/// governor.
 #[derive(Debug)]
 pub(crate) struct Disk {
     files: Arc<Semaphore>,
@@ -88,6 +89,14 @@ impl Disk {
     pub(crate) fn new(files: usize, reserve: DiskReserve) -> Arc<Self> {
         Arc::new(Self {
             files: Arc::new(Semaphore::new(files)),
+            reserve,
+        })
+    }
+
+    /// The same files with another reserve, for a sort that has its own.
+    pub(crate) fn with_reserve(&self, reserve: DiskReserve) -> Arc<Self> {
+        Arc::new(Self {
+            files: Arc::clone(&self.files),
             reserve,
         })
     }

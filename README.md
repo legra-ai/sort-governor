@@ -152,7 +152,8 @@ larger of both free on the filesystem of the temporary files. Before each write
 the sorter reads how much is really free, so the reserve also holds when another
 program fills the disk. A write that would use it gives
 `SorterError::DiskReserve`, with the three numbers, instead of a full disk. The
-default is no reserve. `SorterHandle::check_disk_room` asks before a sort, and
+default is no reserve. A sort or replay writer without a governor takes its own
+with `with_disk_reserve`. `SorterHandle::check_disk_room` asks before a sort, and
 `DiskReserve::check` for files that a program writes itself.
 
 ### Awaited sort cleanup

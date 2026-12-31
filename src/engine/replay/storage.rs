@@ -57,6 +57,15 @@ impl ReplayInner {
         })
     }
 
+    /// Use `fds` instead, before anything was written.
+    pub(super) fn set_disk(&mut self, fds: Arc<Disk>) {
+        let cleanup = self.cleanup.get_mut();
+        cleanup
+            .expect("replay scratch owner poisoned")
+            .set_fd_budget(Arc::clone(&fds));
+        self.fds = fds;
+    }
+
     pub(super) fn arm(&self, reservation: MemoryCharge) {
         // The mutex protects setup only. Filesystem work never holds it.
         let mut cleanup = self.cleanup.lock().expect("replay scratch owner poisoned");

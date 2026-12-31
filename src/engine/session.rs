@@ -160,6 +160,28 @@ where
         self
     }
 
+    /// Leave room on the disk that the sort spills to, as
+    /// [`crate::SorterConfig::with_disk_reserve`] does for the sorts of a
+    /// governor. A write that would use it gives
+    /// [`SorterError::DiskReserve`]. The default is [`DiskReserve::NONE`].
+    ///
+    /// # Panics
+    /// Panics for a process-governed session, which keeps the reserve of its
+    /// governor, or after any row/metadata admission.
+    #[must_use]
+    pub fn with_disk_reserve(self, reserve: DiskReserve) -> Self {
+        assert!(
+            !self.budget.is_governed(),
+            "a process-governed sort keeps the disk reserve of its governor"
+        );
+        assert!(
+            self.next_row == 0 && !self.metadata_reserved,
+            "the disk reserve is configured before ingestion"
+        );
+        let disk = self.fds.with_reserve(reserve);
+        self.with_fd_budget(disk)
+    }
+
     /// The unique scratch directory this sort spills into (created lazily on
     /// the first spill, removed when the output stream is dropped).
     #[must_use]

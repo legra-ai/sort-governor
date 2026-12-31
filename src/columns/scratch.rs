@@ -23,7 +23,10 @@ use crate::columns::storage::{
     ColumnStorage,
     ColumnWriter,
 };
-use crate::disk::Disk;
+use crate::disk::{
+    Disk,
+    DiskReserve,
+};
 use crate::engine::budget::{
     MemoryBudget,
     MemoryCharge,
@@ -99,6 +102,22 @@ impl ColumnScratch {
             cleanup: Mutex::new(cleanup),
             hold,
         }
+    }
+
+    /// Leave `reserve` free on the disk of the files, before the first one.
+    ///
+    /// # Panics
+    /// Panics for the storage of a process-governed session.
+    pub(crate) fn set_disk_reserve(&mut self, reserve: DiskReserve) {
+        assert!(
+            !self.memory.is_governed(),
+            "a process-governed sort keeps the disk reserve of its governor"
+        );
+        self.fds = self.fds.with_reserve(reserve);
+        let cleanup = self.cleanup.get_mut();
+        cleanup
+            .unwrap_or_else(PoisonError::into_inner)
+            .set_fd_budget(Arc::clone(&self.fds));
     }
 
     async fn create(&self, directory: &Path) -> Result<(), SorterError> {
