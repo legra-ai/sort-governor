@@ -7,6 +7,7 @@ use serde::Serialize;
 
 use super::writer::FRAME_HEADER_BYTES;
 use crate::engine::budget::{
+    LEAST_IO_CHUNK_BYTES,
     MemoryBudget,
     MemoryCharge,
 };
@@ -44,8 +45,16 @@ impl PendingChunk {
         let least = frame
             .checked_add(RECORD_OVERHEAD_BYTES)
             .ok_or(SorterError::RunLimit)?;
-        let capacity = budget.io_chunk_bytes(least);
-        let charge = budget.reserve(capacity)?;
+        let wanted = budget.io_chunk_bytes(least);
+        // bounded: the chunk, and the copy that Tokio's file buffer makes of it
+        // at each write. Both are charged now, so that no write is refused.
+        let extra = budget.reserve_extra(wanted.saturating_mul(2));
+        let (capacity, charge) = if let Ok(charge) = extra {
+            (wanted, charge)
+        } else {
+            let capacity = wanted.min(least.max(LEAST_IO_CHUNK_BYTES));
+            (capacity, budget.reserve(capacity.saturating_mul(2))?)
+        };
         let bytes = Vec::with_capacity(capacity);
         assert_eq!(bytes.capacity(), capacity, "exact chunk reservation");
         Ok(Self {

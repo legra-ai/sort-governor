@@ -14,7 +14,10 @@ use super::record::{
 };
 use super::spilled::RowFile;
 use super::writer::FRAME_HEADER_BYTES;
-use crate::engine::budget::MemoryBudget;
+use crate::engine::budget::{
+    LEAST_IO_CHUNK_BYTES,
+    MemoryBudget,
+};
 use crate::engine::codec;
 use crate::engine::operation::{
     IoScope,
@@ -165,8 +168,17 @@ impl<K: DeserializeOwned, V: DeserializeOwned> RunReader<K, V> {
         };
         // The chunk stays charged while frames decode from it; Tokio's
         // private file-buffer copies exist only during the read itself.
-        let charge = self.budget.reserve(target)?;
-        let transient = self.budget.reserve_read_buffers(target)?;
+        let extra = self
+            .budget
+            .reserve_extra(target)
+            .and_then(|charge| Ok((charge, self.budget.reserve_read_buffers_extra(target)?)));
+        let (target, charge, transient) = if let Ok((charge, transient)) = extra {
+            (target, charge, transient)
+        } else {
+            let target = target.min(needed.max(LEAST_IO_CHUNK_BYTES));
+            let charge = self.budget.reserve(target)?;
+            (target, charge, self.budget.reserve_read_buffers(target)?)
+        };
         let path = self.file.path.clone();
         let offset = self.offset;
         let bytes = perform(

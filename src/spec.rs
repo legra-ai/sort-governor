@@ -13,6 +13,8 @@ pub struct SortSpec {
     estimated_bytes: u64,
     dedup: bool,
     label: &'static str,
+    guaranteed_memory_bytes: u64,
+    largest_run_buffer_bytes: Option<u64>,
 }
 
 impl SortSpec {
@@ -25,6 +27,8 @@ impl SortSpec {
             estimated_bytes,
             dedup: false,
             label: "sort",
+            guaranteed_memory_bytes: 0,
+            largest_run_buffer_bytes: None,
         }
     }
 
@@ -40,6 +44,45 @@ impl SortSpec {
     pub fn labelled(mut self, label: &'static str) -> Self {
         self.label = label;
         self
+    }
+
+    /// Set `bytes` of the governor's memory aside for this sort alone, until
+    /// its session and its output are gone. Without this, a sort fails when
+    /// the others leave no memory for its next step. With it, the sort borrows
+    /// what is free and goes on with its own part when nothing is: slower,
+    /// with more and smaller files.
+    ///
+    /// If the governor hasn't got `bytes` now,
+    /// [`SorterHandle::submit`](crate::SorterHandle::submit) returns
+    /// [`SorterError::MemoryBudget`](crate::SorterError::MemoryBudget) before
+    /// any work, and the caller can try again later.
+    ///
+    /// 2 MiB is enough for rows of up to 8 KiB. The guarantee is for
+    /// [`SortLease::into_session`](crate::SortLease::into_session).
+    #[must_use]
+    pub fn with_guaranteed_memory(mut self, bytes: u64) -> Self {
+        self.guaranteed_memory_bytes = bytes;
+        self
+    }
+
+    /// Write the rows in memory to a file at `bytes` at the latest, also when
+    /// more memory is free.
+    #[must_use]
+    pub fn with_largest_run_buffer(mut self, bytes: u64) -> Self {
+        self.largest_run_buffer_bytes = Some(bytes);
+        self
+    }
+
+    /// Memory set aside for this sort alone; zero without a guarantee.
+    #[must_use]
+    pub fn guaranteed_memory_bytes(&self) -> u64 {
+        self.guaranteed_memory_bytes
+    }
+
+    /// The caller's own limit for the rows in memory, if any.
+    #[must_use]
+    pub fn largest_run_buffer_bytes(&self) -> Option<u64> {
+        self.largest_run_buffer_bytes
     }
 
     /// Estimated number of rows to be sorted.

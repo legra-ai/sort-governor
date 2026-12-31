@@ -189,9 +189,23 @@ where
         {
             self.spill().await?;
         }
-        let charge = self.budget.reserve(bytes)?;
+        // Other sorts can take the memory that this buffer hoped for. A full
+        // buffer then goes to a file, and only a row that finds no room beside
+        // an empty one is refused.
+        let mut charge = self.budget.reserve(bytes);
+        if charge.is_err() && !self.buffer.is_empty() {
+            self.spill().await?;
+            charge = self.budget.reserve(bytes);
+        }
+        let charge = charge?;
         self.heads.observe_row(bytes);
-        self.grow_buffer()?;
+        if let Err(error) = self.grow_buffer() {
+            if self.buffer.is_empty() {
+                return Err(error);
+            }
+            self.spill().await?;
+            self.grow_buffer()?;
+        }
         let mut row = RunRow::new(key, value);
         row.ordinal = self.next_row;
         self.next_row = self.next_row.checked_add(1).ok_or(SorterError::RunLimit)?;

@@ -84,6 +84,16 @@ impl SorterActor {
     fn admit(&mut self, spec: &SortSpec, reply: oneshot::Sender<Result<SortLease, SorterError>>) {
         let snapshot = self.snapshot();
         let plan = SortPlanner::plan(spec, &snapshot, &self.config);
+        let memory = match spec.guaranteed_memory_bytes() {
+            0 => Arc::clone(&self.memory),
+            bytes => match self.memory.guaranteed(bytes) {
+                Ok(memory) => memory,
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                    return;
+                }
+            },
+        };
         let id = self.next_id;
         let Some(next) = self.next_id.checked_add(1) else {
             let _ = reply.send(Err(SorterError::RunLimit));
@@ -100,7 +110,7 @@ impl SorterActor {
                     plan,
                     dir,
                     Arc::clone(&self.fd_budget),
-                    Arc::clone(&self.memory),
+                    memory,
                 )));
             }
             SortPlan::External { .. } => {
@@ -110,7 +120,7 @@ impl SorterActor {
                     plan,
                     dir,
                     Arc::clone(&self.fd_budget),
-                    Arc::clone(&self.memory),
+                    memory,
                     Arc::clone(&self.active),
                 );
                 let _ = reply.send(Ok(lease));
